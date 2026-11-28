@@ -128,7 +128,12 @@ async function main(options = {}) {
           await runDueSchedulers();
           await maybeCheckFreshness();
           if (stopping) break;
-          const result = await runOnce({ env, workerId, diagnostics: (event) => logDiagnostic(event, log) });
+          const result = await runOnce({
+            env,
+            workerId,
+            shouldStop: () => stopping,
+            diagnostics: (event) => logDiagnostic(event, log),
+          });
           if (result.status === "error") {
             const failureMeta = {
               type: typeof result.type === "string" && ALLOWED_DIAGNOSTIC_TYPES.has(result.type) ? result.type : undefined,

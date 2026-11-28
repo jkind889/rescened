@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const test = require("node:test");
+const { Job } = require("../models/Listening");
 const { main, failureDelay, logDiagnostic, FAILURE_BACKOFF_MS, MAX_FAILURE_BACKOFF_MS, SCHEDULE_INTERVAL_MS } = require("../scripts/listeningWorker");
 
 // Runs the worker loop against fakes; `step` sees each sleep and may stop the loop.
@@ -573,4 +574,73 @@ test("SIGTERM during freshness check or scheduler scan stops before claiming a j
   assert.equal(scheduleRunCalls, 0);
   assert.equal(freshnessChecksAfterSignal, 0);
   assert.equal(scheduleStop.isDisconnected(), true);
+});
+
+test("SIGTERM during lease reclamation or tier acquisition prevents claiming a job", async (t) => {
+  // Case A: SIGTERM arrives while reclaimExpiredLeases awaits Job.find -> acquireJob never called.
+  const reclaimSignals = new EventEmitter();
+  const findSpy = t.mock.method(Job, "find", () => ({
+    sort: () => ({
+      limit: () => ({
+        lean: async () => {
+          reclaimSignals.emit("SIGTERM");
+          return [];
+        },
+      }),
+    }),
+  }));
+  const reclaimAcquireSpy = t.mock.method(Job, "findOneAndUpdate", () => ({ lean: async () => null }));
+  try {
+    const reclaimStop = harness({
+      signals: reclaimSignals,
+      env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", LASTFM_SYNC_ENABLED: "true", LASTFM_PILOT_USER_IDS: "user-1" },
+      schedulers: [],
+      freshnessIntervalMs: 0,
+      step: () => {
+        assert.fail("worker should exit cleanly without sleeping after SIGTERM");
+      },
+    });
+    await reclaimStop.run;
+    assert.equal(findSpy.mock.callCount(), 1);
+    assert.equal(reclaimAcquireSpy.mock.callCount(), 0);
+    assert.equal(reclaimStop.isDisconnected(), true);
+  } finally {
+    findSpy.mock.restore();
+    reclaimAcquireSpy.mock.restore();
+  }
+
+  // Case B: SIGTERM arrives during tier-0 acquireJob -> later priority tiers never called.
+  const tierSignals = new EventEmitter();
+  const tierFindSpy = t.mock.method(Job, "find", () => ({
+    sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+  }));
+  const tierAcquireSpy = t.mock.method(Job, "findOneAndUpdate", () => ({
+    lean: async () => {
+      tierSignals.emit("SIGTERM");
+      return null;
+    },
+  }));
+  try {
+    const tierStop = harness({
+      signals: tierSignals,
+      env: {
+        MONGO_URI: "mongodb://127.0.0.1:1/unused",
+        LASTFM_SYNC_ENABLED: "true",
+        LISTENING_DETECTION_ENABLED: "true",
+        LASTFM_PILOT_USER_IDS: "user-1",
+      },
+      schedulers: [],
+      freshnessIntervalMs: 0,
+      step: () => {
+        assert.fail("worker should exit cleanly without sleeping after SIGTERM");
+      },
+    });
+    await tierStop.run;
+    assert.equal(tierFindSpy.mock.callCount(), 1);
+    assert.equal(tierAcquireSpy.mock.callCount(), 1);
+    assert.equal(tierStop.isDisconnected(), true);
+  } finally {
+    tierFindSpy.mock.restore();
+    tierAcquireSpy.mock.restore();
+  }
 });

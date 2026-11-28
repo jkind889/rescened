@@ -58,6 +58,28 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function waitForBarrier(barrier, workerPromise, label, timeoutMs = 10_000) {
+  let timer = null;
+  try {
+    await Promise.race([
+      barrier.promise,
+      workerPromise.then((res) => {
+        throw new Error(`${label}: worker exited before reaching barrier: ${JSON.stringify(res)}`);
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}: timed out waiting for barrier`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function releaseAndSettle(resumes, workers) {
+  for (const resume of resumes) resume?.resolve();
+  await Promise.allSettled(workers.filter(Boolean));
+}
+
 function makeTrack(name, playedAt, album = "Album", artist = "Album Artist") {
   return { artist, album, track: name, playedAt: new Date(playedAt), nowPlaying: false };
 }
@@ -470,50 +492,56 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       },
     }));
 
-    await enteredSessionFactory.promise;
-    const jobHeldByA = await Job.findOne({ key: `detect:${conn._id}` }).lean();
-    assert.equal(jobHeldByA.status, "running");
-    assert.equal(jobHeldByA.leaseOwner, "worker-a");
-    assert.ok(jobHeldByA.leaseToken);
+    let snapshotAfterB;
+    let workerAResult;
+    try {
+      await waitForBarrier(enteredSessionFactory, workerAPromise, "Scenario B1 sessionFactory");
+      const jobHeldByA = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+      assert.equal(jobHeldByA.status, "running");
+      assert.equal(jobHeldByA.leaseOwner, "worker-a");
+      assert.ok(jobHeldByA.leaseToken);
 
-    // Worker B reclaims expired lease T1, then acquires T2 after backoff and completes cleanly.
-    const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
-    const workerBReclaim = await runWorkerOnce(workerOptions({
-      workerId: "worker-b",
-      clock: () => tReclaim,
-      types: ["detect"],
-    }));
-    assert.equal(workerBReclaim.processed, false);
+      // Worker B reclaims expired lease T1, then acquires T2 after backoff and completes cleanly.
+      const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
+      const workerBReclaim = await runWorkerOnce(workerOptions({
+        workerId: "worker-b",
+        clock: () => tReclaim,
+        types: ["detect"],
+      }));
+      assert.equal(workerBReclaim.processed, false);
 
-    const reclaimedJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
-    assert.equal(reclaimedJob.status, "pending");
+      const reclaimedJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+      assert.equal(reclaimedJob.status, "pending");
 
-    const tWorkerBRun = new Date(reclaimedJob.runAt.getTime() + 1_000);
-    const workerBResult = await runWorkerOnce(workerOptions({
-      workerId: "worker-b",
-      clock: () => tWorkerBRun,
-      types: ["detect"],
-    }));
-    assert.equal(workerBResult.status, "done");
+      const tWorkerBRun = new Date(reclaimedJob.runAt.getTime() + 1_000);
+      const workerBResult = await runWorkerOnce(workerOptions({
+        workerId: "worker-b",
+        clock: () => tWorkerBRun,
+        types: ["detect"],
+      }));
+      assert.equal(workerBResult.status, "done");
 
-    const snapshotAfterB = {
-      job: await Job.findOne({ key: `detect:${conn._id}` }).lean(),
-      detections: await Detection.find().sort({ _id: 1 }).lean(),
-      evidence: await DetectionEvidence.find().sort({ _id: 1 }).lean(),
-      listens: await Listen.find().sort({ _id: 1 }).lean(),
-      receipts: await AutomaticListenReceipt.find().sort({ _id: 1 }).lean(),
-      connection: await Connection.findById(conn._id).lean(),
-    };
-    assert.equal(snapshotAfterB.job.status, "done");
-    assert.equal(snapshotAfterB.detections.length, 1);
-    assert.equal(snapshotAfterB.evidence.length, 10);
-    assert.equal(snapshotAfterB.listens.length, 1);
-    assert.equal(snapshotAfterB.receipts.length, 1);
+      snapshotAfterB = {
+        job: await Job.findOne({ key: `detect:${conn._id}` }).lean(),
+        detections: await Detection.find().sort({ _id: 1 }).lean(),
+        evidence: await DetectionEvidence.find().sort({ _id: 1 }).lean(),
+        listens: await Listen.find().sort({ _id: 1 }).lean(),
+        receipts: await AutomaticListenReceipt.find().sort({ _id: 1 }).lean(),
+        connection: await Connection.findById(conn._id).lean(),
+      };
+      assert.equal(snapshotAfterB.job.status, "done");
+      assert.equal(snapshotAfterB.detections.length, 1);
+      assert.equal(snapshotAfterB.evidence.length, 10);
+      assert.equal(snapshotAfterB.listens.length, 1);
+      assert.equal(snapshotAfterB.receipts.length, 1);
 
-    releaseWorkerA.resolve();
-    const workerAResult = await workerAPromise;
-    assert.equal(workerAResult.status, "error");
-    assert.equal(workerAResult.error, "job_lease_lost");
+      releaseWorkerA.resolve();
+      workerAResult = await workerAPromise;
+      assert.equal(workerAResult.status, "error");
+      assert.equal(workerAResult.error, "job_lease_lost");
+    } finally {
+      await releaseAndSettle([releaseWorkerA], [workerAPromise]);
+    }
 
     const snapshotAfterA = {
       job: await Job.findOne({ key: `detect:${conn._id}` }).lean(),
@@ -604,32 +632,38 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       types: ["detect"],
     }));
 
-    await pausedInDiscover.promise;
-    aggregateMock.mock.restore();
+    let afterB;
+    try {
+      await waitForBarrier(pausedInDiscover, workerADiscoverPromise, "Scenario B2 discover");
+      aggregateMock.mock.restore();
 
-    const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
-    await runWorkerOnce(workerOptions({ workerId: "worker-b", clock: () => tReclaim, types: ["detect"] }));
-    const reclaimed = await Job.findOne({ key: `detect:${conn._id}` }).lean();
-    const workerBDone = await runWorkerOnce(workerOptions({
-      workerId: "worker-b",
-      clock: () => new Date(reclaimed.runAt.getTime() + 1_000),
-      types: ["detect"],
-    }));
-    assert.equal(workerBDone.status, "done");
+      const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
+      await runWorkerOnce(workerOptions({ workerId: "worker-b", clock: () => tReclaim, types: ["detect"] }));
+      const reclaimed = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+      const workerBDone = await runWorkerOnce(workerOptions({
+        workerId: "worker-b",
+        clock: () => new Date(reclaimed.runAt.getTime() + 1_000),
+        types: ["detect"],
+      }));
+      assert.equal(workerBDone.status, "done");
 
-    const afterB = {
-      job: await Job.findOne({ key: `detect:${conn._id}` }).lean(),
-      detections: await Detection.find().lean(),
-      evidence: await DetectionEvidence.find().lean(),
-      listens: await Listen.find().lean(),
-      receipts: await AutomaticListenReceipt.find().lean(),
-      connection: await Connection.findById(conn._id).lean(),
-    };
+      afterB = {
+        job: await Job.findOne({ key: `detect:${conn._id}` }).lean(),
+        detections: await Detection.find().lean(),
+        evidence: await DetectionEvidence.find().lean(),
+        listens: await Listen.find().lean(),
+        receipts: await AutomaticListenReceipt.find().lean(),
+        connection: await Connection.findById(conn._id).lean(),
+      };
 
-    resumeDiscover.resolve();
-    const discoverFail = await workerADiscoverPromise;
-    assert.equal(discoverFail.status, "error");
-    assert.equal(discoverFail.error, "job_lease_lost");
+      resumeDiscover.resolve();
+      const discoverFail = await workerADiscoverPromise;
+      assert.equal(discoverFail.status, "error");
+      assert.equal(discoverFail.error, "job_lease_lost");
+    } finally {
+      aggregateMock.mock.restore();
+      await releaseAndSettle([resumeDiscover], [workerADiscoverPromise]);
+    }
 
     assert.deepEqual(await Job.findOne({ key: `detect:${conn._id}` }).lean(), afterB.job);
     assert.deepEqual(await Detection.find().lean(), afterB.detections);
@@ -672,33 +706,38 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       },
     }));
 
-    await pausedFetch.promise;
-    const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
-    await runWorkerOnce(workerOptions({ workerId: "sync-b", clock: () => tReclaim, types: ["sync"] }));
-    const reclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
-    const tB = new Date(reclaimed.runAt.getTime() + 1_000);
-    const bDone = await runWorkerOnce(workerOptions({
-      workerId: "sync-b",
-      clock: () => tB,
-      types: ["sync"],
-      provider: {
-        async recentTracks({ page }) {
-          return { page, totalPages: 1, tracks: [makeTrack("Valid Track", "2026-11-27T09:30:00Z")] };
+    let tB;
+    try {
+      await waitForBarrier(pausedFetch, workerAPromise, "Scenario B3 subcase 1");
+      const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
+      await runWorkerOnce(workerOptions({ workerId: "sync-b", clock: () => tReclaim, types: ["sync"] }));
+      const reclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
+      tB = new Date(reclaimed.runAt.getTime() + 1_000);
+      const bDone = await runWorkerOnce(workerOptions({
+        workerId: "sync-b",
+        clock: () => tB,
+        types: ["sync"],
+        provider: {
+          async recentTracks({ page }) {
+            return { page, totalPages: 1, tracks: [makeTrack("Valid Track", "2026-11-27T09:30:00Z")] };
+          },
         },
-      },
-    }));
-    assert.equal(bDone.status, "done");
+      }));
+      assert.equal(bDone.status, "done");
 
-    const connAfterB = await Connection.findById(conn._id).lean();
-    const jobAfterB = await Job.findOne({ key: `sync:${conn._id}` }).lean();
-    resumeFetch.resolve();
-    const aResult = await workerAPromise;
-    assert.equal(aResult.status, "error");
-    assert.equal(aResult.error, "job_lease_lost");
-    assert.equal(await Scrobble.countDocuments({ track: "Stale Track" }), 0);
-    assert.equal(await Scrobble.countDocuments({ track: "Valid Track" }), 1);
-    assert.deepEqual(await Connection.findById(conn._id).lean(), connAfterB);
-    assert.deepEqual(await Job.findOne({ key: `sync:${conn._id}` }).lean(), jobAfterB);
+      const connAfterB = await Connection.findById(conn._id).lean();
+      const jobAfterB = await Job.findOne({ key: `sync:${conn._id}` }).lean();
+      resumeFetch.resolve();
+      const aResult = await workerAPromise;
+      assert.equal(aResult.status, "error");
+      assert.equal(aResult.error, "job_lease_lost");
+      assert.equal(await Scrobble.countDocuments({ track: "Stale Track" }), 0);
+      assert.equal(await Scrobble.countDocuments({ track: "Valid Track" }), 1);
+      assert.deepEqual(await Connection.findById(conn._id).lean(), connAfterB);
+      assert.deepEqual(await Job.findOne({ key: `sync:${conn._id}` }).lean(), jobAfterB);
+    } finally {
+      await releaseAndSettle([resumeFetch], [workerAPromise]);
+    }
 
     // Subcase 2: stale sync provider throws error after Worker B acquires new lease -> Connection.error stays null
     await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, runAt: tB });
@@ -717,22 +756,27 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         },
       },
     }));
-    await pausedErrFetch.promise;
-    await runWorkerOnce(workerOptions({ workerId: "sync-err-b", clock: () => new Date(tB.getTime() + leaseMs + 1_000), types: ["sync"] }));
-    const errReclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
-    const tB2 = new Date(errReclaimed.runAt.getTime() + 1_000);
-    await runWorkerOnce(workerOptions({ workerId: "sync-err-b", clock: () => tB2, types: ["sync"] }));
-    const connBeforeResume = await Connection.findById(conn._id).lean();
-    const jobBeforeResume = await Job.findOne({ key: `sync:${conn._id}` }).lean();
-    resumeErrFetch.resolve();
-    const errAResult = await errAPromise;
-    assert.equal(errAResult.error, "job_lease_lost");
-    const connAfterErr = await Connection.findById(conn._id).lean();
-    assert.equal(connAfterErr.error, null);
-    assert.equal(connAfterErr.completedThrough.toISOString(), tB.toISOString());
-    assert.equal(connAfterErr.lastSuccessfulSync.toISOString(), tB2.toISOString());
-    assert.deepEqual(connAfterErr, connBeforeResume);
-    assert.deepEqual(await Job.findOne({ key: `sync:${conn._id}` }).lean(), jobBeforeResume);
+    let tB2;
+    try {
+      await waitForBarrier(pausedErrFetch, errAPromise, "Scenario B3 subcase 2");
+      await runWorkerOnce(workerOptions({ workerId: "sync-err-b", clock: () => new Date(tB.getTime() + leaseMs + 1_000), types: ["sync"] }));
+      const errReclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
+      tB2 = new Date(errReclaimed.runAt.getTime() + 1_000);
+      await runWorkerOnce(workerOptions({ workerId: "sync-err-b", clock: () => tB2, types: ["sync"] }));
+      const connBeforeResume = await Connection.findById(conn._id).lean();
+      const jobBeforeResume = await Job.findOne({ key: `sync:${conn._id}` }).lean();
+      resumeErrFetch.resolve();
+      const errAResult = await errAPromise;
+      assert.equal(errAResult.error, "job_lease_lost");
+      const connAfterErr = await Connection.findById(conn._id).lean();
+      assert.equal(connAfterErr.error, null);
+      assert.equal(connAfterErr.completedThrough.toISOString(), tB.toISOString());
+      assert.equal(connAfterErr.lastSuccessfulSync.toISOString(), tB2.toISOString());
+      assert.deepEqual(connAfterErr, connBeforeResume);
+      assert.deepEqual(await Job.findOne({ key: `sync:${conn._id}` }).lean(), jobBeforeResume);
+    } finally {
+      await releaseAndSettle([resumeErrFetch], [errAPromise]);
+    }
 
     // Subcase 3: stale ownerExists=false after Worker B takes over -> Connection remains active, no cleanup job
     await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, runAt: tB2 });
@@ -749,16 +793,21 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         return false;
       },
     }));
-    await pausedOwner.promise;
-    await runWorkerOnce(workerOptions({ workerId: "sync-owner-b", clock: () => new Date(tB2.getTime() + leaseMs + 1_000), types: ["sync"] }));
-    const ownerReclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
-    const tB3 = new Date(ownerReclaimed.runAt.getTime() + 1_000);
-    assert.equal((await runWorkerOnce(workerOptions({ workerId: "sync-owner-b", clock: () => tB3, types: ["sync"] }))).status, "done");
-    resumeOwner.resolve();
-    const ownerAResult = await ownerAPromise;
-    assert.equal(ownerAResult.error, "job_lease_lost");
-    assert.equal((await Connection.findById(conn._id).lean()).state, "active");
-    assert.equal(await Job.countDocuments({ type: "cleanup" }), 0);
+    let tB3;
+    try {
+      await waitForBarrier(pausedOwner, ownerAPromise, "Scenario B3 subcase 3");
+      await runWorkerOnce(workerOptions({ workerId: "sync-owner-b", clock: () => new Date(tB2.getTime() + leaseMs + 1_000), types: ["sync"] }));
+      const ownerReclaimed = await Job.findOne({ key: `sync:${conn._id}` }).lean();
+      tB3 = new Date(ownerReclaimed.runAt.getTime() + 1_000);
+      assert.equal((await runWorkerOnce(workerOptions({ workerId: "sync-owner-b", clock: () => tB3, types: ["sync"] }))).status, "done");
+      resumeOwner.resolve();
+      const ownerAResult = await ownerAPromise;
+      assert.equal(ownerAResult.error, "job_lease_lost");
+      assert.equal((await Connection.findById(conn._id).lean()).state, "active");
+      assert.equal(await Job.countDocuments({ type: "cleanup" }), 0);
+    } finally {
+      await releaseAndSettle([resumeOwner], [ownerAPromise]);
+    }
 
     // Subcase 4: stale pilot_access_removed cannot pause Connection once lease expired before fencedUpdate
     await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, runAt: tB3 });
@@ -1017,24 +1066,28 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       },
     }));
 
-    await pausedRunning.promise;
-    const whileRunningBefore = await Job.findOne({ key: `detect:${conn._id}` }).lean();
-    assert.equal(whileRunningBefore.status, "running");
-    assert.ok(whileRunningBefore.leaseToken);
+    try {
+      await waitForBarrier(pausedRunning, runningDetectPromise, "Scenario C running detect");
+      const whileRunningBefore = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+      assert.equal(whileRunningBefore.status, "running");
+      assert.ok(whileRunningBefore.leaseToken);
 
-    await setTimeZone({ userId: "user-1", body: { timeZone: "Europe/London" }, env: FULL_ENV, clock: () => now });
-    await setAutoDiary({ userId: "user-1", body: { enabled: true }, env: FULL_ENV, clock: () => now });
-    await enqueueDetectionForMapping(albums[2].mapping, { enqueueJob, env: FULL_ENV, pilotAllowed, runAt: now });
+      await setTimeZone({ userId: "user-1", body: { timeZone: "Europe/London" }, env: FULL_ENV, clock: () => now });
+      await setAutoDiary({ userId: "user-1", body: { enabled: true }, env: FULL_ENV, clock: () => now });
+      await enqueueDetectionForMapping(albums[2].mapping, { enqueueJob, env: FULL_ENV, pilotAllowed, runAt: now });
 
-    const whileRunningAfter = await Job.findOne({ key: `detect:${conn._id}` }).lean();
-    assert.equal(whileRunningAfter.status, "running");
-    assert.equal(whileRunningAfter.leaseToken, whileRunningBefore.leaseToken);
-    assert.equal(whileRunningAfter.rerunRequested, true);
-    assert.equal(whileRunningAfter.progress.rerun, true);
+      const whileRunningAfter = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+      assert.equal(whileRunningAfter.status, "running");
+      assert.equal(whileRunningAfter.leaseToken, whileRunningBefore.leaseToken);
+      assert.equal(whileRunningAfter.rerunRequested, true);
+      assert.equal(whileRunningAfter.progress.rerun, true);
 
-    resumeRunning.resolve();
-    const pass1 = await runningDetectPromise;
-    assert.equal(pass1.status, "pending", "rerun flag must requeue detect once after pass finishes");
+      resumeRunning.resolve();
+      const pass1 = await runningDetectPromise;
+      assert.equal(pass1.status, "pending", "rerun flag must requeue detect once after pass finishes");
+    } finally {
+      await releaseAndSettle([resumeRunning], [runningDetectPromise]);
+    }
 
     const queuedRerun = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(queuedRerun.status, "pending");
@@ -1543,43 +1596,53 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         return mongoose.startSession();
       },
     }));
-    await pausedTx.promise;
+    try {
+      await waitForBarrier(pausedTx, workerPromiseB, "Scenario F interleaving B");
 
-    let readRunningFirst = false;
-    const wrappedJob = {
-      findOne(...args) {
-        const query = Job.findOne(...args);
-        const origLean = query.lean.bind(query);
-        query.lean = async () => {
-          const doc = await origLean();
-          if (!readRunningFirst && doc?.status === "running") {
-            readRunningFirst = true;
-            resumeTx.resolve();
-            const workerDone = await workerPromiseB;
-            assert.equal(workerDone.status, "done");
-          }
-          return doc;
-        };
-        return query;
-      },
-      findOneAndUpdate: (...args) => Job.findOneAndUpdate(...args),
-      updateOne: (...args) => Job.updateOne(...args),
-    };
-    await enqueueJob("detect", key, { connectionId: String(conn._id) }, {
-      reopenDone: true,
-      rerunRunning: true,
-      queueAfterCooldown: true,
-      runAt: now,
-      Job: wrappedJob,
-    });
-    assert.equal(readRunningFirst, true);
-    const jobB = await Job.findOne({ key }).lean();
-    assert.equal(jobB.status, "pending");
-    assert.equal(jobB.rerunRequested, false);
+      let readRunningFirst = false;
+      const wrappedJob = {
+        findOne(...args) {
+          const query = Job.findOne(...args);
+          const origLean = query.lean.bind(query);
+          query.lean = async () => {
+            const doc = await origLean();
+            if (!readRunningFirst && doc?.status === "running") {
+              readRunningFirst = true;
+              resumeTx.resolve();
+              const workerDone = await workerPromiseB;
+              assert.equal(workerDone.status, "done");
+            }
+            return doc;
+          };
+          return query;
+        },
+        findOneAndUpdate: (...args) => Job.findOneAndUpdate(...args),
+        updateOne: (...args) => Job.updateOne(...args),
+      };
+      await enqueueJob("detect", key, { connectionId: String(conn._id) }, {
+        reopenDone: true,
+        rerunRunning: true,
+        queueAfterCooldown: true,
+        runAt: now,
+        Job: wrappedJob,
+      });
+      assert.equal(readRunningFirst, true);
+      const jobB = await Job.findOne({ key }).lean();
+      assert.equal(jobB.status, "pending");
+      assert.equal(jobB.rerunRequested, false);
+    } finally {
+      await releaseAndSettle([resumeTx], [workerPromiseB]);
+    }
 
     // Moderator refresh (allowApproved: true) during a running discovery job AND during terminal failure preserves payload & clears failure state.
     const prevModerators = process.env.MODERATOR_USER_IDS;
     process.env.MODERATOR_USER_IDS = "moderator";
+    const pausedDisc = deferred();
+    const resumeDisc = deferred();
+    const pausedFailDisc = deferred();
+    const resumeFailDisc = deferred();
+    let runningDisc;
+    let failingDisc;
     try {
       const mCase = await MappingCase.create({
         caseId: crypto.randomUUID(),
@@ -1595,10 +1658,6 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       const discKey = `discovery:${mCase.caseId}`;
       // Run 1 starts implicit (no allowApproved) while case is pending; concurrent enqueue asks for allowApproved: true.
       await enqueueJob("discovery", discKey, { caseId: mCase.caseId, key: mCase.key }, { runAt: now });
-      const pausedDisc = deferred();
-      const resumeDisc = deferred();
-      const pausedFailDisc = deferred();
-      const resumeFailDisc = deferred();
       let discoverCalls = 0;
       const runDiscWorker = () => runWorkerOnce(workerOptions({
         clock: () => now,
@@ -1621,8 +1680,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         },
       }));
 
-      const runningDisc = runDiscWorker();
-      await pausedDisc.promise;
+      runningDisc = runDiscWorker();
+      await waitForBarrier(pausedDisc, runningDisc, "Scenario F moderator refresh run 1");
       await enqueueJob("discovery", discKey, { caseId: mCase.caseId, key: mCase.key, allowApproved: true }, {
         reopenDone: true,
         reopenTerminal: true,
@@ -1640,8 +1699,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
 
       // Approve case before Run 2; allowApproved: true ensures discover() runs, then concurrent moderate refresh causes terminal mapping_case_revision_changed.
       await MappingCase.updateOne({ caseId: mCase.caseId }, { $set: { status: "approved" } });
-      const failingDisc = runDiscWorker();
-      await pausedFailDisc.promise;
+      failingDisc = runDiscWorker();
+      await waitForBarrier(pausedFailDisc, failingDisc, "Scenario F moderator refresh run 2");
       await moderate(mCase.caseId, "refresh", { expectedRevision: 2, reason: "Second refresh during run" }, "moderator", { clock: () => now });
       resumeFailDisc.resolve();
       const failDiscRes = await failingDisc;
@@ -1663,6 +1722,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(finalCase.status, "approved");
       assert.equal(finalCase.evidenceHash, "hash-v3");
     } finally {
+      await releaseAndSettle([resumeDisc, resumeFailDisc], [runningDisc, failingDisc]);
       if (prevModerators === undefined) delete process.env.MODERATOR_USER_IDS;
       else process.env.MODERATOR_USER_IDS = prevModerators;
     }
@@ -1747,21 +1807,25 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         return mongoose.startSession();
       },
     }));
-    await pausedErrFail.promise;
-    const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
-    await runWorkerOnce(workerOptions({ workerId: "sync-tx-b", clock: () => tReclaim, types: ["sync"] }));
-    const reclaimedJob = await Job.findOne({ key: syncKey }).lean();
-    const bDone = await runWorkerOnce(workerOptions({
-      workerId: "sync-tx-b",
-      clock: () => new Date(reclaimedJob.runAt.getTime() + 1_000),
-      types: ["sync"],
-    }));
-    assert.equal(bDone.status, "done");
-    assert.equal((await Connection.findById(conn._id).lean()).error, null);
-    resumeErrFail.resolve();
-    const staleErrResult = await errPromiseA;
-    assert.equal(staleErrResult.error, "job_lease_lost");
-    assert.equal((await Connection.findById(conn._id).lean()).error, null);
+    try {
+      await waitForBarrier(pausedErrFail, errPromiseA, "Scenario G subcase 1");
+      const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
+      await runWorkerOnce(workerOptions({ workerId: "sync-tx-b", clock: () => tReclaim, types: ["sync"] }));
+      const reclaimedJob = await Job.findOne({ key: syncKey }).lean();
+      const bDone = await runWorkerOnce(workerOptions({
+        workerId: "sync-tx-b",
+        clock: () => new Date(reclaimedJob.runAt.getTime() + 1_000),
+        types: ["sync"],
+      }));
+      assert.equal(bDone.status, "done");
+      assert.equal((await Connection.findById(conn._id).lean()).error, null);
+      resumeErrFail.resolve();
+      const staleErrResult = await errPromiseA;
+      assert.equal(staleErrResult.error, "job_lease_lost");
+      assert.equal((await Connection.findById(conn._id).lean()).error, null);
+    } finally {
+      await releaseAndSettle([resumeErrFail], [errPromiseA]);
+    }
 
     // Subcase 2: retentionGap write inside syncJob rolls back when lease expires inside runFencedTransaction.
     await Connection.updateOne({ _id: conn._id }, { $set: { retentionGap: null, completedThrough: null } });
@@ -1888,31 +1952,37 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         },
       },
     }));
-    await pausedOldA.promise;
+    let tNewer;
+    let caseSnap;
+    try {
+      await waitForBarrier(pausedOldA, oldJobA, "Scenario G subcase 4a");
 
-    const tNewer = new Date(t0.getTime() + 5_000);
-    await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { runAt: tNewer });
-    const newJobRes = await runWorkerOnce(workerOptions({
-      workerId: "disc-new-a",
-      clock: () => tNewer,
-      types: ["discovery"],
-      discovery: {
-        async discover() {
-          return { incomplete: false, candidates: [], evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }], evidenceHash: "hash-new-a" };
+      tNewer = new Date(t0.getTime() + 5_000);
+      await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { runAt: tNewer });
+      const newJobRes = await runWorkerOnce(workerOptions({
+        workerId: "disc-new-a",
+        clock: () => tNewer,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            return { incomplete: false, candidates: [], evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }], evidenceHash: "hash-new-a" };
+          },
         },
-      },
-    }));
-    assert.equal(newJobRes.status, "done");
+      }));
+      assert.equal(newJobRes.status, "done");
 
-    resumeOldA.resolve();
-    const oldJobARes = await oldJobA;
-    assert.equal(oldJobARes.error, "mapping_case_revision_changed");
-    let caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
-    assert.equal(caseSnap.revision, 2);
-    assert.equal(caseSnap.discoveryGeneration, 1);
-    assert.equal(caseSnap.evidenceHash, "hash-new-a");
-    assert.equal(caseSnap.discoveryError, "");
-    assert.equal(caseSnap.refreshedAt.toISOString(), tNewer.toISOString());
+      resumeOldA.resolve();
+      const oldJobARes = await oldJobA;
+      assert.equal(oldJobARes.error, "mapping_case_revision_changed");
+      caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
+      assert.equal(caseSnap.revision, 2);
+      assert.equal(caseSnap.discoveryGeneration, 1);
+      assert.equal(caseSnap.evidenceHash, "hash-new-a");
+      assert.equal(caseSnap.discoveryError, "");
+      assert.equal(caseSnap.refreshedAt.toISOString(), tNewer.toISOString());
+    } finally {
+      await releaseAndSettle([resumeOldA], [oldJobA]);
+    }
 
     // Now test case (b): older job fails with lastfm_timeout after newer job succeeded with UNCHANGED evidence (revision stays 2, discoveryGeneration advances 1 -> 2).
     const job3Key = `discovery:${discCase.key}:2`;
@@ -1932,29 +2002,33 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         },
       },
     }));
-    await pausedOldB.promise;
+    try {
+      await waitForBarrier(pausedOldB, oldJobB, "Scenario G subcase 4b");
 
-    await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { reopenDone: true, runAt: tEvenNewer });
-    const unchangedNewRes = await runWorkerOnce(workerOptions({
-      workerId: "disc-new-b",
-      clock: () => tEvenNewer,
-      types: ["discovery"],
-      discovery: {
-        async discover() {
-          return { incomplete: false, candidates: caseSnap.candidates, evidence: caseSnap.evidence, evidenceHash: "hash-new-a" };
+      await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { reopenDone: true, runAt: tEvenNewer });
+      const unchangedNewRes = await runWorkerOnce(workerOptions({
+        workerId: "disc-new-b",
+        clock: () => tEvenNewer,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            return { incomplete: false, candidates: caseSnap.candidates, evidence: caseSnap.evidence, evidenceHash: "hash-new-a" };
+          },
         },
-      },
-    }));
-    assert.equal(unchangedNewRes.status, "done");
+      }));
+      assert.equal(unchangedNewRes.status, "done");
 
-    resumeOldB.resolve();
-    const oldJobBRes = await oldJobB;
-    assert.equal(oldJobBRes.error, "lastfm_timeout");
-    caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
-    assert.equal(caseSnap.revision, 2);
-    assert.equal(caseSnap.discoveryGeneration, 2);
-    assert.equal(caseSnap.discoveryError, "");
-    assert.equal(caseSnap.refreshedAt.toISOString(), tEvenNewer.toISOString());
+      resumeOldB.resolve();
+      const oldJobBRes = await oldJobB;
+      assert.equal(oldJobBRes.error, "lastfm_timeout");
+      caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
+      assert.equal(caseSnap.revision, 2);
+      assert.equal(caseSnap.discoveryGeneration, 2);
+      assert.equal(caseSnap.discoveryError, "");
+      assert.equal(caseSnap.refreshedAt.toISOString(), tEvenNewer.toISOString());
+    } finally {
+      await releaseAndSettle([resumeOldB], [oldJobB]);
+    }
 
     // Subcase 4c (Finding 1): failed MappingCase.findOne() before snapshot leaves case state untouched and records error only on Job.
     await Job.deleteMany({ type: "discovery" });
@@ -2006,7 +2080,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedOldLookup.promise;
+      await waitForBarrier(pausedOldLookup, oldLookupPromise, "Scenario G subcase 4c");
 
       await enqueueJob("discovery", lookupNewKey, { caseId: lookupCase.caseId, key: lookupCase.key }, { runAt: tLookupNew });
       const newLookupRes = await runWorkerOnce(workerOptions({
@@ -2034,7 +2108,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(afterLookupCase.evidenceHash, "lookup-clean");
       assert.equal(afterLookupCase.refreshedAt.toISOString(), tLookupNew.toISOString());
     } finally {
-      resumeOldLookup.resolve();
+      await releaseAndSettle([resumeOldLookup], [oldLookupPromise]);
       lookupSpy.mock.restore();
     }
 
@@ -2077,7 +2151,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedOldTimeout.promise;
+      await waitForBarrier(pausedOldTimeout, oldTimeoutPromise, "Scenario G subcase 4d old");
 
       await enqueueJob("discovery", refreshNewKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { runAt: tRefreshStart });
       newRefreshPromise = runWorkerOnce(workerOptions({
@@ -2097,7 +2171,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedNewRefresh.promise;
+      await waitForBarrier(pausedNewRefresh, newRefreshPromise, "Scenario G subcase 4d new");
 
       resumeOldTimeout.resolve();
       const timeoutOldRes = await oldTimeoutPromise;
@@ -2115,8 +2189,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(afterTimeoutRaceCase.discoveryGeneration, 1);
       assert.equal(afterTimeoutRaceCase.refreshedAt.toISOString(), tRefreshStart.toISOString());
     } finally {
-      resumeOldTimeout.resolve();
-      resumeNewRefresh.resolve();
+      await releaseAndSettle([resumeOldTimeout, resumeNewRefresh], [oldTimeoutPromise, newRefreshPromise]);
     }
 
     // Subcase 4e: incomplete discovery capturing same generation does not block concurrent newer moderator_refresh.
@@ -2129,8 +2202,10 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const resumeOldInc = deferred();
     const pausedNewIncRefresh = deferred();
     const resumeNewIncRefresh = deferred();
+    let oldIncPromise;
+    let newIncRefreshPromise;
     try {
-      const oldIncPromise = runWorkerOnce(workerOptions({
+      oldIncPromise = runWorkerOnce(workerOptions({
         workerId: "disc-inc-old",
         clock: () => tIncOld,
         types: ["discovery"],
@@ -2142,10 +2217,10 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedOldInc.promise;
+      await waitForBarrier(pausedOldInc, oldIncPromise, "Scenario G subcase 4e old");
 
       await enqueueJob("discovery", refreshNewKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { reopenDone: true, runAt: tIncNew });
-      const newIncRefreshPromise = runWorkerOnce(workerOptions({
+      newIncRefreshPromise = runWorkerOnce(workerOptions({
         workerId: "disc-inc-refresh-new",
         clock: () => tIncNew,
         types: ["discovery"],
@@ -2162,7 +2237,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedNewIncRefresh.promise;
+      await waitForBarrier(pausedNewIncRefresh, newIncRefreshPromise, "Scenario G subcase 4e new");
 
       resumeOldInc.resolve();
       const oldIncRes = await oldIncPromise;
@@ -2179,8 +2254,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(afterIncRaceCase.discoveryGeneration, 2);
       assert.equal(afterIncRaceCase.refreshedAt.toISOString(), tIncNew.toISOString());
     } finally {
-      resumeOldInc.resolve();
-      resumeNewIncRefresh.resolve();
+      await releaseAndSettle([resumeOldInc, resumeNewIncRefresh], [oldIncPromise, newIncRefreshPromise]);
     }
 
     // Subcase 4f: post-MappingCase.updateOne lease expiry inside finalizeFailedJob rolls back discoveryError and refreshedAt.
@@ -2243,9 +2317,9 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const pausedModRefresh = deferred();
     const resumeModRefresh = deferred();
     let refreshAttempt = 0;
-    let genRefreshTimer = null;
+    let firstModRefreshPromise;
     try {
-      const firstModRefreshPromise = runWorkerOnce(workerOptions({
+      firstModRefreshPromise = runWorkerOnce(workerOptions({
         workerId: "disc-mod-gen-retry-1",
         clock: () => tGenStart,
         types: ["discovery"],
@@ -2265,20 +2339,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await Promise.race([
-        pausedModRefresh.promise,
-        firstModRefreshPromise.then((res) => {
-          throw new Error(`G4g worker exited before reaching discovery barrier: ${JSON.stringify(res)}`);
-        }),
-        new Promise((_, reject) => {
-          genRefreshTimer = setTimeout(() => reject(new Error("G4g discovery barrier wait timed out")), 10_000);
-        }),
-      ]).finally(() => {
-        if (genRefreshTimer) {
-          clearTimeout(genRefreshTimer);
-          genRefreshTimer = null;
-        }
-      });
+      await waitForBarrier(pausedModRefresh, firstModRefreshPromise, "Scenario G subcase 4g");
 
       await enqueueJob("discovery", genCaseRevKey, { caseId: genRetryCase.caseId, key: genRetryCase.key }, { runAt: tGenCaseRev });
       const unchangedCommitRes = await runWorkerOnce(workerOptions({
@@ -2334,8 +2395,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(finalGenRetryCase.discoveryGeneration, 2);
       assert.equal(finalGenRetryCase.discoveryError, "");
     } finally {
-      if (genRefreshTimer) clearTimeout(genRefreshTimer);
-      resumeModRefresh.resolve();
+      await releaseAndSettle([resumeModRefresh], [firstModRefreshPromise]);
     }
   });
 
@@ -2457,7 +2517,6 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     });
 
     let syncPromise;
-    let outerBarrierTimer = null;
     try {
       syncPromise = runWorkerOnce(workerOptions({
         workerId: "sync-empty-race",
@@ -2473,20 +2532,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await Promise.race([
-        pausedAfterSyncRead.promise,
-        syncPromise.then((res) => {
-          throw new Error(`H2 sync exited before reaching read barrier: ${JSON.stringify(res)}`);
-        }),
-        new Promise((_, reject) => {
-          outerBarrierTimer = setTimeout(() => reject(new Error("H2 outer sync barrier wait timed out")), 10_000);
-        }),
-      ]).finally(() => {
-        if (outerBarrierTimer) {
-          clearTimeout(outerBarrierTimer);
-          outerBarrierTimer = null;
-        }
-      });
+      await waitForBarrier(pausedAfterSyncRead, syncPromise, "Scenario H2 sync read");
 
       const detectRaceRes = await runWorkerOnce(workerOptions({
         workerId: "detect-empty-race",
@@ -2504,9 +2550,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal((await Connection.findById(raceConn._id).lean()).completedThrough.toISOString(), tRace2.toISOString());
       assert.equal((await Job.findOne({ key: `detect:${raceConn._id}` }).lean()).status, "pending");
     } finally {
-      if (outerBarrierTimer) clearTimeout(outerBarrierTimer);
       if (barrierTimer) clearTimeout(barrierTimer);
-      resumeSyncWrite.resolve();
+      await releaseAndSettle([resumeSyncWrite], [syncPromise]);
       syncReadSpy.mock.restore();
     }
 
@@ -2582,9 +2627,10 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       }
       return out;
     });
+    let detectPromise;
     try {
-      const detectPromise = runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }));
-      await pausedAfterBaselineRead.promise;
+      detectPromise = runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }));
+      await waitForBarrier(pausedAfterBaselineRead, detectPromise, "Scenario I baseline read");
       await moderate(mCase.caseId, "revoke", { expectedRevision: 1, reason: "Wrong release" }, "moderator", { clock: () => now });
       resumeAfterRevoke.resolve();
       const firstResult = await detectPromise;
@@ -2594,6 +2640,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal(await Listen.countDocuments(), 0, "revoked mapping race must never publish a Listen");
       assert.equal(await AutomaticListenReceipt.countDocuments(), 0, "revoked mapping race must never create a receipt");
     } finally {
+      await releaseAndSettle([resumeAfterRevoke], [detectPromise]);
       bulkSpy.mock.restore();
       if (prevModerators === undefined) delete process.env.MODERATOR_USER_IDS;
       else process.env.MODERATOR_USER_IDS = prevModerators;
