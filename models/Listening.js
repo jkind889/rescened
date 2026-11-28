@@ -83,6 +83,7 @@ scrobbleSchema.index({ connectionId: 1, identityKey: 1 }, { unique: true });
 scrobbleSchema.index({ artistKey: 1, albumKey: 1, resolution: 1 });
 // Owner event pages sort one connection's scrobbles newest first.
 scrobbleSchema.index({ connectionId: 1, playedAt: -1, _id: -1 });
+scrobbleSchema.index({ connectionId: 1, artistKey: 1, albumKey: 1 });
 
 const mappingCaseSchema = new mongoose.Schema({
   caseId: uuid,
@@ -152,11 +153,13 @@ const jobSchema = new mongoose.Schema({
   runAt: { type: Date, required: true, default: Date.now },
   leaseUntil: { type: Date, default: null },
   leaseToken: { type: String, default: "" },
+  leaseOwner: { type: String, default: "" },
   attempts: { type: Number, required: true, min: 0, default: 0 },
   progress: { type: mongoose.Schema.Types.Mixed, default: {} },
   error: { type: String, default: "" },
 }, { timestamps: true });
 jobSchema.index({ status: 1, runAt: 1, leaseUntil: 1 });
+jobSchema.index({ type: 1, status: 1, runAt: 1 });
 // Bound the active catalog backlog without scanning historical discovery jobs.
 jobSchema.index({ type: 1, status: 1 }, { partialFilterExpression: { "payload.catalogAlbumId": { $exists: true } } });
 // Connection cleanup retires that connection's other jobs.

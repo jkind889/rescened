@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 const mongoose = require("mongoose");
 const ListeningModels = require("../models/Listening");
+const { collectSyncFreshness } = require("../lib/listening/freshness");
+const { defaultWorkerId, sanitizeErrorCode, sanitizeWorkerId } = require("../lib/listening/jobs");
 const { runWorkerOnce, scheduleCatalogRediscoveryJobs, scheduleDueDetectionJobs, scheduleDueSweepJobs, scheduleDueSyncJobs, scheduleStaleMappingJobs } = require("../lib/listening/worker");
 
 const IDLE_DELAY_MS = 5_000;
@@ -8,9 +10,16 @@ const BUSY_DELAY_MS = 250;
 // Syncs are due every few minutes and connect/resume enqueue their own first
 // sync, so the schedule scans do not need to run on every loop.
 const SCHEDULE_INTERVAL_MS = 60_000;
+const FRESHNESS_CHECK_INTERVAL_MS = 5 * 60_000;
 const FAILURE_BACKOFF_MS = 5_000;
 const MAX_FAILURE_BACKOFF_MS = 5 * 60_000;
 const JOBS_PER_PASS = 100;
+
+const ALLOWED_DIAGNOSTIC_TYPES = new Set(["sync", "sweep", "detect", "discovery", "reprocess", "cleanup"]);
+const ALLOWED_DIAGNOSTIC_STAGES = new Set(["acquire", "reclaim", "fetch", "persist", "discover", "reconcile", "publish", "checkpoint", "finalize", "job"]);
+const ALLOWED_DIAGNOSTIC_STATUSES = new Set(["ok", "pending", "done", "error"]);
+const DIAGNOSTIC_COUNTERS = ["attempt", "page", "rows", "inserted", "existing", "conflicts", "skipped", "albums", "remainingAlbums", "updated", "held", "removed", "published", "durationMs"];
+const SAFE_JOB_ID = /^[a-f0-9]{8,64}$/u;
 
 // Codes and error class names only: messages can carry connection strings.
 function errorCode(error, fallback) {
@@ -24,12 +33,18 @@ function failureDelay(consecutiveFailures) {
 // Explicit allowlist: no job keys, user IDs, scrobble text, provider payloads,
 // exception messages, or credentials can enter these operational counters.
 function logDiagnostic(event, log) {
-  if (!["fetch", "persist", "finalize", "job"].includes(event.stage) || !["sync", "sweep"].includes(event.type)) return;
+  if (!event || typeof event !== "object") return;
+  if (!ALLOWED_DIAGNOSTIC_TYPES.has(event.type) || !ALLOWED_DIAGNOSTIC_STAGES.has(event.stage)) return;
   const safe = { type: event.type, stage: event.stage };
-  for (const field of ["page", "rows", "inserted", "existing", "conflicts", "skipped", "durationMs"]) {
+  if (typeof event.jobId === "string" && SAFE_JOB_ID.test(event.jobId)) safe.jobId = event.jobId;
+  if (typeof event.workerId === "string" && event.workerId.trim()) safe.workerId = sanitizeWorkerId(event.workerId);
+  if (ALLOWED_DIAGNOSTIC_STATUSES.has(event.status)) safe.status = event.status;
+  if (typeof event.errorCode === "string" && event.errorCode.trim()) safe.errorCode = sanitizeErrorCode(event.errorCode);
+  if (typeof event.causeCode === "string" && event.causeCode.trim()) safe.causeCode = sanitizeErrorCode(event.causeCode);
+  for (const field of DIAGNOSTIC_COUNTERS) {
     if (Number.isFinite(event[field]) && event[field] >= 0) safe[field] = Math.round(event[field]);
   }
-  if (event.status === "error") { safe.status = "error"; safe.leaseLost = event.leaseLost === true; }
+  if (event.status === "error") safe.leaseLost = event.leaseLost === true;
   log(`Listening worker progress: ${JSON.stringify(safe)}`);
 }
 
@@ -43,6 +58,9 @@ async function main(options = {}) {
   const schedulers = options.schedulers || [scheduleDueSyncJobs, scheduleDueSweepJobs, scheduleDueDetectionJobs, scheduleStaleMappingJobs, scheduleCatalogRediscoveryJobs];
   const runOnce = options.runWorkerOnce || runWorkerOnce;
   const signals = options.signals || process;
+  const workerId = sanitizeWorkerId(options.workerId || defaultWorkerId(env));
+  const freshnessIntervalMs = Number.isFinite(options.freshnessIntervalMs) ? options.freshnessIntervalMs : FRESHNESS_CHECK_INTERVAL_MS;
+  const checkFreshness = options.checkFreshness || (async (nowDate) => (mongoose.connection.readyState === 1 ? collectSyncFreshness(nowDate) : null));
 
   const uri = env.MONGO_URI;
   if (!uri) throw Object.assign(new Error("MONGO_URI is required"), { code: "MONGO_URI_REQUIRED" });
@@ -64,6 +82,7 @@ async function main(options = {}) {
   signals.once("SIGTERM", stop);
 
   let lastScheduledAt = -Infinity;
+  let lastFreshnessCheckAt = -Infinity;
   let consecutiveFailures = 0;
   try {
     while (!stopping) {
@@ -79,13 +98,33 @@ async function main(options = {}) {
             for (const schedule of schedulers) await schedule({ env });
             lastScheduledAt = clock();
           }
-          const result = await runOnce({ env, diagnostics: (event) => logDiagnostic(event, log) });
+          const result = await runOnce({ env, workerId, diagnostics: (event) => logDiagnostic(event, log) });
           if (result.status === "error") {
-            log(`Listening worker job failed: ${result.error === "job_lease_lost" ? "job_lease_lost" : "listening_job_failed"}`);
+            const failureMeta = {
+              type: typeof result.type === "string" && ALLOWED_DIAGNOSTIC_TYPES.has(result.type) ? result.type : undefined,
+              jobId: typeof result.jobId === "string" && SAFE_JOB_ID.test(result.jobId) ? result.jobId : undefined,
+              attempt: Number.isFinite(result.attempt) && result.attempt >= 0 ? Math.round(result.attempt) : undefined,
+              workerId: sanitizeWorkerId(result.workerId || workerId),
+              stage: typeof result.stage === "string" ? sanitizeErrorCode(result.stage, "job") : undefined,
+              errorCode: result.error === "job_lease_lost" ? "job_lease_lost" : sanitizeErrorCode(result.error, "listening_job_failed"),
+              ...(result.cause ? { causeCode: sanitizeErrorCode(result.cause) } : {}),
+            };
+            log(`Listening worker job failed: ${failureMeta.errorCode} ${JSON.stringify(failureMeta)}`);
           }
           if (!result.processed) break;
         }
         consecutiveFailures = 0;
+        if (!stopping && freshnessIntervalMs > 0 && clock() - lastFreshnessCheckAt >= freshnessIntervalMs) {
+          lastFreshnessCheckAt = clock();
+          try {
+            const freshness = await checkFreshness(new Date(clock()));
+            if (freshness && freshness.healthy === false) {
+              log(`Listening worker freshness alert: ${JSON.stringify(freshness)}`);
+            }
+          } catch (error) {
+            log(`Listening worker freshness check failed: ${errorCode(error, "LISTENING_FRESHNESS_FAILED")}`);
+          }
+        }
       } catch (error) {
         consecutiveFailures += 1;
         const delay = failureDelay(consecutiveFailures);
@@ -109,4 +148,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, failureDelay, logDiagnostic, FAILURE_BACKOFF_MS, MAX_FAILURE_BACKOFF_MS, SCHEDULE_INTERVAL_MS };
+module.exports = { main, failureDelay, logDiagnostic, FAILURE_BACKOFF_MS, MAX_FAILURE_BACKOFF_MS, SCHEDULE_INTERVAL_MS, FRESHNESS_CHECK_INTERVAL_MS };
