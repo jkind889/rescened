@@ -313,3 +313,96 @@ test("listeningMetrics parseArgs validates required --environment, flags, and po
     assert.throws(() => parseArgs(argv), /Usage:/, `expected rejection for argv=${JSON.stringify(argv)}`);
   }
 });
+
+test("freshness distinguishes clean job continuations from consecutive failures and flags overdue continued syncs", () => {
+  const freshAt = new Date(BASE_NOW.getTime() - 60_000);
+
+  const healthyContinuations = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{ connectedAt: new Date(BASE_NOW.getTime() - 86_400_000), lastSuccessfulSync: freshAt, completedThrough: freshAt }],
+    jobs: [
+      { type: "detect", status: "pending", runAt: BASE_NOW, attempts: 5, consecutiveFailures: 0, error: "", progress: { detect: { albumCursor: "album-10" } } },
+    ],
+  });
+  assert.equal(healthyContinuations.healthy, true);
+  assert.deepEqual(healthyContinuations.alertReasons, []);
+  assert.equal(healthyContinuations.jobs.repeatedFailures, 0);
+  assert.equal(healthyContinuations.jobs.maxAttempts, 5);
+  assert.equal(healthyContinuations.jobs.maxConsecutiveFailures, 0);
+
+  const failingContinuations = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{ connectedAt: new Date(BASE_NOW.getTime() - 86_400_000), lastSuccessfulSync: freshAt, completedThrough: freshAt }],
+    jobs: [
+      { type: "detect", status: "pending", runAt: BASE_NOW, attempts: 5, consecutiveFailures: 5, error: "ECONNRESET" },
+    ],
+  });
+  assert.equal(failingContinuations.healthy, false);
+  assert.deepEqual(failingContinuations.alertReasons, ["repeated_job_failures"]);
+  assert.equal(failingContinuations.jobs.repeatedFailures, 1);
+  assert.equal(failingContinuations.jobs.maxConsecutiveFailures, 5);
+
+  const starvedContinuedSync = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{ connectedAt: new Date(BASE_NOW.getTime() - 86_400_000), lastSuccessfulSync: freshAt, completedThrough: freshAt }],
+    jobs: [
+      {
+        type: "sync",
+        status: "pending",
+        runAt: new Date(BASE_NOW.getTime() - (DEFAULT_FRESHNESS_THRESHOLDS.maxSyncAgeSeconds + 30) * 1000),
+        attempts: 3,
+        consecutiveFailures: 0,
+        error: "",
+        progress: { window: { from: freshAt.toISOString(), to: BASE_NOW.toISOString() }, nextPage: 4 },
+      },
+    ],
+  });
+  assert.equal(starvedContinuedSync.healthy, false);
+  assert.ok(starvedContinuedSync.alertReasons.includes("due_sync_starved"));
+  assert.equal(starvedContinuedSync.jobs.starvedSync, 1);
+  assert.equal(starvedContinuedSync.jobs.repeatedFailures, 0);
+});
+
+test("freshness measures resume grace from latest activation window after a multi-day pause", () => {
+  const daysAgo = new Date(BASE_NOW.getTime() - 3 * 86_400_000);
+  const pausedAt = new Date(BASE_NOW.getTime() - 2 * 86_400_000);
+  const resumedWithinGrace = new Date(BASE_NOW.getTime() - 120_000);
+
+  const healthyResumed = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [
+      {
+        connectedAt: daysAgo,
+        windows: [
+          { start: daysAgo, end: pausedAt },
+          { start: resumedWithinGrace, end: null },
+        ],
+        lastSuccessfulSync: pausedAt,
+        completedThrough: pausedAt,
+      },
+    ],
+    jobs: [],
+  });
+  assert.equal(healthyResumed.healthy, true);
+  assert.deepEqual(healthyResumed.alertReasons, []);
+
+  const resumedPastGrace = new Date(BASE_NOW.getTime() - (DEFAULT_FRESHNESS_THRESHOLDS.maxSyncAgeSeconds + 30) * 1000);
+  const staleResumed = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [
+      {
+        connectedAt: daysAgo,
+        windows: [
+          { start: daysAgo, end: pausedAt },
+          { start: resumedPastGrace, end: null },
+        ],
+        lastSuccessfulSync: pausedAt,
+        completedThrough: pausedAt,
+      },
+    ],
+    jobs: [],
+  });
+  assert.equal(staleResumed.healthy, false);
+  assert.ok(staleResumed.alertReasons.includes("stale_last_successful_sync"));
+  assert.ok(staleResumed.alertReasons.includes("stale_completed_through"));
+});

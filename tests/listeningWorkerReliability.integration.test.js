@@ -14,13 +14,14 @@ const Automatic = require("../models/AutomaticListen");
 const { mappingKey, normalize, pilotAllowed } = require("../lib/listening/common");
 const { setTimeZone } = require("../lib/listening/detectionView");
 const { enqueueJob, jobIdHash, jobRetryDelayMs, WorkerError } = require("../lib/listening/jobs");
+const { moderate } = require("../lib/listening/moderation");
 const { setAutoDiary } = require("../lib/listening/publication");
-const { DETECT_RUN_BUDGET_MS, enqueueDetectionForMapping, reconcileConnection } = require("../lib/listening/reconciliation");
+const { DETECT_RUN_BUDGET_MS, MAX_DETECT_ALBUMS_PER_RUN, MAX_DETECT_ALBUMS_PER_TRANSACTION, enqueueDetectionForExpiry, enqueueDetectionForMapping, reconcileConnection } = require("../lib/listening/reconciliation");
 const { RETENTION_MS, runWorkerOnce } = require("../lib/listening/worker");
 const { collectMetrics } = require("../scripts/listeningMetrics");
 const { main: workerMain } = require("../scripts/listeningWorker");
 
-const { Connection, Scrobble, AlbumMapping, Job, Detection, DetectionEvidence } = Listening;
+const { Connection, Scrobble, MappingCase, AlbumMapping, Job, Detection, DetectionEvidence } = Listening;
 const { AutomaticListenReceipt } = Automatic;
 
 const enabled = String(process.env.RUN_MONGO_INTEGRATION || "").toLowerCase() === "true";
@@ -318,6 +319,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       status: "pending",
       runAt: detectRunAt,
       attempts: 10,
+      consecutiveFailures: 10,
     });
 
     const failingDetect = await runWorkerOnce(workerOptions({
@@ -333,8 +335,9 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     let detectJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(detectJob.status, "pending");
     assert.equal(detectJob.attempts, 11);
+    assert.equal(detectJob.consecutiveFailures, 11);
     assert.ok(detectJob.runAt.getTime() > now.getTime(), "detect must back off past now");
-    assert.equal(detectJob.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 11 }));
+    assert.equal(detectJob.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 11, consecutiveFailures: 11 }));
 
     const nextNow = new Date(detectJob.runAt.getTime() + 1_000);
     const leaseLostDetect = await runWorkerOnce(workerOptions({
@@ -390,6 +393,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         leaseToken: "crashed-token",
         leaseOwner: "dead-worker",
         attempts: 4,
+        consecutiveFailures: 4,
       },
       {
         key: `sync:${conn._id}`,
@@ -415,7 +419,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(reclaimed.leaseOwner, "");
     assert.equal(reclaimed.leaseUntil, null);
     assert.equal(reclaimed.error, "job_lease_expired");
-    assert.equal(reclaimed.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 4 }));
+    assert.equal(reclaimed.consecutiveFailures, 5);
+    assert.equal(reclaimed.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 4, consecutiveFailures: 5 }));
 
     const reclaimEvent = diagnostics.find((event) => event.stage === "reclaim" && event.type === "detect");
     assert.ok(reclaimEvent);
@@ -988,7 +993,6 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const runningDetectPromise = runWorkerOnce(workerOptions({
       clock: () => now,
       types: ["detect"],
-      detectBatchSize: 25,
       sessionFactory: async () => {
         if (!pausedOnce) {
           pausedOnce = true;
@@ -1011,6 +1015,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const whileRunningAfter = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(whileRunningAfter.status, "running");
     assert.equal(whileRunningAfter.leaseToken, whileRunningBefore.leaseToken);
+    assert.equal(whileRunningAfter.rerunRequested, true);
     assert.equal(whileRunningAfter.progress.rerun, true);
 
     resumeRunning.resolve();
@@ -1025,7 +1030,6 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const pass2 = await runWorkerOnce(workerOptions({
       clock: () => now,
       types: ["detect"],
-      detectBatchSize: 25,
     }));
     assert.equal(pass2.status, "done");
   });
@@ -1033,6 +1037,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
   await t.test("Scenario D: sync freshness monitor end-to-end against MongoDB and spawned listeningMetrics CLI", async () => {
     await reset();
     const now = new Date();
+    const secretEnv = { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "user-secret-d" };
     const conn = await Connection.create({
       userId: "user-secret-d",
       username: "secret-listener-name",
@@ -1047,7 +1052,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { runAt: now });
     const syncRes = await runWorkerOnce(workerOptions({
       clock: () => now,
-      env: { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "user-secret-d" },
+      env: secretEnv,
       types: ["sync"],
     }));
     assert.equal(syncRes.status, "done");
@@ -1056,7 +1061,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(updated.lastSuccessfulSync.toISOString(), now.toISOString());
     assert.equal(updated.completedThrough.toISOString(), now.toISOString());
 
-    const healthyMetrics = await collectMetrics(new Date());
+    const healthyMetrics = await collectMetrics(new Date(), { env: secretEnv });
     assert.equal(healthyMetrics.syncFreshness.healthy, true);
     assert.equal(healthyMetrics.syncFreshness.emptyScanHealthy, true);
     assert.deepEqual(healthyMetrics.syncFreshness.alertReasons, []);
@@ -1065,7 +1070,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const healthyCli = await runNodeScript(
       metricsScript,
       ["--environment", "test-local", "--check-freshness"],
-      { ...process.env, MONGO_URI: replSetUriWithDb },
+      { ...process.env, ...secretEnv, MONGO_URI: replSetUriWithDb },
     );
     assert.equal(healthyCli.code, 0, healthyCli.stderr);
     const healthyOut = JSON.parse(healthyCli.stdout);
@@ -1081,7 +1086,32 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       { $set: { lastSuccessfulSync: stalledAt, completedThrough: stalledAt, nextSyncAt: futureNextSyncAt } },
     );
 
-    const stalledMetrics = await collectMetrics(new Date());
+    // Non-pilot and sync-disabled scoping must not page for ineligible work or disabled job types.
+    await Job.create({
+      key: `detect:disabled-${conn._id}`,
+      type: "detect",
+      payload: { connectionId: String(conn._id) },
+      status: "pending",
+      runAt: stalledAt,
+      attempts: 10,
+      consecutiveFailures: 10,
+      error: "ECONNRESET",
+    });
+    const syncDisabled = await collectMetrics(new Date(), {
+      env: { LASTFM_SYNC_ENABLED: "false", LISTENING_DETECTION_ENABLED: "false", LASTFM_PILOT_USER_IDS: "user-secret-d" },
+    });
+    assert.equal(syncDisabled.syncFreshness.healthy, true);
+    assert.equal(syncDisabled.syncFreshness.activeConnections, 0);
+    assert.equal(syncDisabled.syncFreshness.jobs.total, 0);
+
+    const otherPilot = await collectMetrics(new Date(), {
+      env: { ...FULL_ENV, LISTENING_DETECTION_ENABLED: "false", LASTFM_PILOT_USER_IDS: "other-pilot-user" },
+    });
+    assert.equal(otherPilot.syncFreshness.healthy, true);
+    assert.equal(otherPilot.syncFreshness.activeConnections, 0);
+    assert.equal(otherPilot.syncFreshness.jobs.total, 0);
+
+    const stalledMetrics = await collectMetrics(new Date(), { env: secretEnv });
     assert.equal(stalledMetrics.syncFreshness.healthy, false);
     assert.ok(stalledMetrics.syncFreshness.alertReasons.includes("stale_last_successful_sync"));
     assert.ok(stalledMetrics.syncFreshness.alertReasons.includes("stale_completed_through"));
@@ -1089,7 +1119,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const stalledCli = await runNodeScript(
       metricsScript,
       ["--environment", "test-local", "--check-freshness"],
-      { ...process.env, MONGO_URI: replSetUriWithDb },
+      { ...process.env, ...secretEnv, MONGO_URI: replSetUriWithDb },
     );
     assert.equal(stalledCli.code, 2);
     const stalledOut = JSON.parse(stalledCli.stdout);
@@ -1309,5 +1339,692 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     for (const forbidden of ["user-1", "listener", `detect:${conn._id}`, `sync:${conn._id}`, replSetUriWithDb, "mongodb://"]) {
       assert.equal(joined.includes(forbidden), false, `in-process worker logs must not leak ${forbidden}`);
     }
+  });
+
+  await t.test("Scenario F: atomic enqueue/finalization barriers prevent lost reruns and preserve moderator refresh", async (t) => {
+    await reset();
+    const now = new Date("2026-11-27T10:00:00Z");
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: now,
+      completedThrough: now,
+    });
+    const key = `detect:${conn._id}`;
+
+    // Interleaving A: finalizeCompletedJob reads running job with no rerun yet; concurrent enqueue sets rerunRequested; finalize retries CAS and transitions to pending.
+    await enqueueJob("detect", key, { connectionId: String(conn._id) }, { runAt: now });
+    const origFindOneAndUpdate = Job.findOneAndUpdate.bind(Job);
+    let injectedBarrierA = false;
+    const mockFauA = t.mock.method(Job, "findOneAndUpdate", function (filter, update, opts) {
+      if (!injectedBarrierA && filter?.status === "running" && update?.$set?.status === "done") {
+        injectedBarrierA = true;
+        const q = {
+          lean: async () => {
+            await enqueueJob("detect", key, { connectionId: String(conn._id) }, {
+              reopenDone: true,
+              rerunRunning: true,
+              queueAfterCooldown: true,
+              runAt: now,
+            });
+            return origFindOneAndUpdate(filter, update, opts).lean();
+          },
+        };
+        return q;
+      }
+      return origFindOneAndUpdate(filter, update, opts);
+    });
+    try {
+      const resA = await runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }));
+      assert.equal(injectedBarrierA, true);
+      assert.equal(resA.status, "pending");
+      const jobA = await Job.findOne({ key }).lean();
+      assert.equal(jobA.status, "pending");
+      assert.equal(jobA.rerunRequested, false);
+    } finally {
+      mockFauA.mock.restore();
+    }
+
+    // Complete cleanly first for Interleaving B, and seed 1 album so detect opens a tx session.
+    assert.equal((await runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }))).status, "done");
+    const barrierSeed = await seedAlbumWithBaseline({ title: "Barrier Album", artist: "Barrier Artist" });
+    await seedMatchedScrobbles({ conn, album: barrierSeed.album, mapping: barrierSeed.mapping, artist: "Barrier Artist", title: "Barrier Album", startAt: new Date(now.getTime() - HOUR) });
+
+    // Interleaving B: enqueueJob reads running job; worker finishes to done before enqueueJob updates; enqueueJob retries CAS and reopens done -> pending.
+    await enqueueJob("detect", key, { connectionId: String(conn._id) }, { reopenDone: true, runAt: now });
+    const pausedTx = deferred();
+    const resumeTx = deferred();
+    let txHooked = false;
+    const workerPromiseB = runWorkerOnce(workerOptions({
+      clock: () => now,
+      types: ["detect"],
+      sessionFactory: async () => {
+        if (!txHooked) {
+          txHooked = true;
+          pausedTx.resolve();
+          await resumeTx.promise;
+        }
+        return mongoose.startSession();
+      },
+    }));
+    await pausedTx.promise;
+
+    let readRunningFirst = false;
+    const wrappedJob = {
+      findOne(...args) {
+        const query = Job.findOne(...args);
+        const origLean = query.lean.bind(query);
+        query.lean = async () => {
+          const doc = await origLean();
+          if (!readRunningFirst && doc?.status === "running") {
+            readRunningFirst = true;
+            resumeTx.resolve();
+            const workerDone = await workerPromiseB;
+            assert.equal(workerDone.status, "done");
+          }
+          return doc;
+        };
+        return query;
+      },
+      findOneAndUpdate: (...args) => Job.findOneAndUpdate(...args),
+      updateOne: (...args) => Job.updateOne(...args),
+    };
+    await enqueueJob("detect", key, { connectionId: String(conn._id) }, {
+      reopenDone: true,
+      rerunRunning: true,
+      queueAfterCooldown: true,
+      runAt: now,
+      Job: wrappedJob,
+    });
+    assert.equal(readRunningFirst, true);
+    const jobB = await Job.findOne({ key }).lean();
+    assert.equal(jobB.status, "pending");
+    assert.equal(jobB.rerunRequested, false);
+
+    // Moderator refresh (allowApproved: true) during a running discovery job AND during terminal failure preserves payload & clears failure state.
+    const prevModerators = process.env.MODERATOR_USER_IDS;
+    process.env.MODERATOR_USER_IDS = "moderator";
+    try {
+      const mCase = await MappingCase.create({
+        caseId: crypto.randomUUID(),
+        key: mappingKey("Artist Refresh", "Album Refresh"),
+        artist: "Artist Refresh",
+        album: "Album Refresh",
+        artistKey: normalize("Artist Refresh"),
+        albumKey: normalize("Album Refresh"),
+        status: "pending",
+        revision: 1,
+        evidenceHash: "hash-v1",
+      });
+      const discKey = `discovery:${mCase.caseId}`;
+      // Run 1 starts implicit (no allowApproved) while case is pending; concurrent enqueue asks for allowApproved: true.
+      await enqueueJob("discovery", discKey, { caseId: mCase.caseId, key: mCase.key }, { runAt: now });
+      const pausedDisc = deferred();
+      const resumeDisc = deferred();
+      const pausedFailDisc = deferred();
+      const resumeFailDisc = deferred();
+      let discoverCalls = 0;
+      const runDiscWorker = () => runWorkerOnce(workerOptions({
+        clock: () => now,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            discoverCalls += 1;
+            if (discoverCalls === 1) {
+              pausedDisc.resolve();
+              await resumeDisc.promise;
+              return { incomplete: false, candidates: [], evidence: [], evidenceHash: "hash-v2" };
+            }
+            if (discoverCalls === 2) {
+              pausedFailDisc.resolve();
+              await resumeFailDisc.promise;
+              return { incomplete: false, candidates: [], evidence: [], evidenceHash: "hash-v3" };
+            }
+            return { incomplete: false, candidates: [], evidence: [], evidenceHash: "hash-v3" };
+          },
+        },
+      }));
+
+      const runningDisc = runDiscWorker();
+      await pausedDisc.promise;
+      await enqueueJob("discovery", discKey, { caseId: mCase.caseId, key: mCase.key, allowApproved: true }, {
+        reopenDone: true,
+        reopenTerminal: true,
+        rerunRunning: true,
+        refreshPending: true,
+        runAt: now,
+      });
+      resumeDisc.resolve();
+      const firstDiscRes = await runningDisc;
+      assert.equal(firstDiscRes.status, "pending");
+      const queuedRefresh = await Job.findOne({ key: discKey }).lean();
+      assert.equal(queuedRefresh.payload.allowApproved, true);
+      assert.equal(queuedRefresh.attempts, 0);
+      assert.equal(queuedRefresh.consecutiveFailures, 0);
+
+      // Approve case before Run 2; allowApproved: true ensures discover() runs, then concurrent moderate refresh causes terminal mapping_case_revision_changed.
+      await MappingCase.updateOne({ caseId: mCase.caseId }, { $set: { status: "approved" } });
+      const failingDisc = runDiscWorker();
+      await pausedFailDisc.promise;
+      await moderate(mCase.caseId, "refresh", { expectedRevision: 2, reason: "Second refresh during run" }, "moderator", { clock: () => now });
+      resumeFailDisc.resolve();
+      const failDiscRes = await failingDisc;
+      assert.equal(discoverCalls, 2, "Run 2 must have executed with upgraded allowApproved: true");
+      assert.equal(failDiscRes.error, "mapping_case_revision_changed");
+
+      const afterTerminalRefresh = await Job.findOne({ key: discKey }).lean();
+      assert.equal(afterTerminalRefresh.status, "pending", "moderator refresh must not be discarded by terminal failure");
+      assert.equal(afterTerminalRefresh.terminalError, false);
+      assert.equal(afterTerminalRefresh.payload.allowApproved, true);
+      assert.equal(afterTerminalRefresh.attempts, 0);
+      assert.equal(afterTerminalRefresh.consecutiveFailures, 0);
+      assert.equal((await MappingCase.findOne({ caseId: mCase.caseId }).lean()).discoveryError, "");
+
+      const finalDiscRes = await runDiscWorker();
+      assert.equal(finalDiscRes.status, "done");
+      assert.equal(discoverCalls, 3);
+      const finalCase = await MappingCase.findOne({ caseId: mCase.caseId }).lean();
+      assert.equal(finalCase.status, "approved");
+      assert.equal(finalCase.evidenceHash, "hash-v3");
+    } finally {
+      if (prevModerators === undefined) delete process.env.MODERATOR_USER_IDS;
+      else process.env.MODERATOR_USER_IDS = prevModerators;
+    }
+  });
+
+  await t.test("Scenario G: transactional write fencing prevents stale failure errors, retention gaps, and reprocess fanout", async (t) => {
+    await reset();
+    const t0 = new Date("2026-11-27T10:00:00Z");
+    const leaseMs = 1_000;
+    const oldStart = new Date(t0.getTime() - RETENTION_MS - 2 * DAY);
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: oldStart,
+      windows: [{ start: oldStart, end: null }],
+      lastSuccessfulSync: t0,
+      completedThrough: t0,
+      nextSyncAt: t0,
+    });
+    const syncKey = `sync:${conn._id}`;
+    await enqueueJob("sync", syncKey, { connectionId: String(conn._id), connectionRevision: 1 }, { runAt: t0 });
+
+    // Subcase 1: stale sync failure transaction aborts when lease is reclaimed before commit, preserving Worker B's cleared error: null.
+    let sessionIdx = 0;
+    const pausedErrFail = deferred();
+    const resumeErrFail = deferred();
+    sessionIdx = 0;
+    const errPromiseA = runWorkerOnce(workerOptions({
+      workerId: "sync-tx-a",
+      leaseMs,
+      clock: () => t0,
+      types: ["sync"],
+      provider: {
+        async recentTracks() {
+          throw Object.assign(new Error("upstream down"), { code: "lastfm_unavailable" });
+        },
+      },
+      sessionFactory: async () => {
+        sessionIdx += 1;
+        if (sessionIdx === 1) {
+          pausedErrFail.resolve();
+          await resumeErrFail.promise;
+        }
+        return mongoose.startSession();
+      },
+    }));
+    await pausedErrFail.promise;
+    const tReclaim = new Date(t0.getTime() + leaseMs + 1_000);
+    await runWorkerOnce(workerOptions({ workerId: "sync-tx-b", clock: () => tReclaim, types: ["sync"] }));
+    const reclaimedJob = await Job.findOne({ key: syncKey }).lean();
+    const bDone = await runWorkerOnce(workerOptions({
+      workerId: "sync-tx-b",
+      clock: () => new Date(reclaimedJob.runAt.getTime() + 1_000),
+      types: ["sync"],
+    }));
+    assert.equal(bDone.status, "done");
+    assert.equal((await Connection.findById(conn._id).lean()).error, null);
+    resumeErrFail.resolve();
+    const staleErrResult = await errPromiseA;
+    assert.equal(staleErrResult.error, "job_lease_lost");
+    assert.equal((await Connection.findById(conn._id).lean()).error, null);
+
+    // Subcase 2: retentionGap write inside syncJob rolls back when lease expires inside runFencedTransaction.
+    await Connection.updateOne({ _id: conn._id }, { $set: { retentionGap: null, completedThrough: null } });
+    await enqueueJob("sync", syncKey, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, runAt: t0 });
+    let gapTxCount = 0;
+    let gapClockTime = t0;
+    const origConnGapUpdate = Connection.updateOne.bind(Connection);
+    const gapSpy = t.mock.method(Connection, "updateOne", async function (filter, update, opts) {
+      const res = await origConnGapUpdate(filter, update, opts);
+      if (update?.$set?.retentionGap && opts?.session) {
+        gapClockTime = new Date(t0.getTime() + leaseMs + 5_000);
+      }
+      return res;
+    });
+    try {
+      const gapFail = await runWorkerOnce(workerOptions({
+        workerId: "sync-gap-stale",
+        leaseMs,
+        clock: () => gapClockTime,
+        types: ["sync"],
+        sessionFactory: async () => {
+          gapTxCount += 1;
+          return mongoose.startSession();
+        },
+      }));
+      assert.ok(gapTxCount >= 1);
+      assert.equal(gapFail.error, "job_lease_lost");
+      assert.equal((await Connection.findById(conn._id).lean()).retentionGap, null);
+    } finally {
+      gapSpy.mock.restore();
+    }
+
+    // Subcase 3: reprocessJob detect fanout rolls back when lease expires before runFencedTransaction commit.
+    const { album, mapping } = await seedAlbumWithBaseline({ title: "Fanout Album", artist: "Fanout Artist" });
+    await seedMatchedScrobbles({ conn, album, mapping, artist: "Fanout Artist", title: "Fanout Album", startAt: new Date(t0.getTime() - HOUR) });
+    await Job.deleteMany({ key: `detect:${conn._id}` });
+    const reprocessKey = `reprocess:${mapping.key}:${mapping.revision}`;
+    await enqueueJob("reprocess", reprocessKey, { key: mapping.key, mappingId: mapping.mappingId, mappingRevision: mapping.revision }, { runAt: t0 });
+    let repClock = t0;
+    const origJobUpdateOne = Job.updateOne.bind(Job);
+    const repSpy = t.mock.method(Job, "updateOne", function (filter, update, opts) {
+      if (filter?.key === `detect:${conn._id}` && opts?.session) {
+        repClock = new Date(t0.getTime() + leaseMs + 5_000);
+      }
+      return origJobUpdateOne(filter, update, opts);
+    });
+    try {
+      const repFail = await runWorkerOnce(workerOptions({
+        workerId: "reprocess-stale",
+        leaseMs,
+        clock: () => repClock,
+        types: ["reprocess"],
+      }));
+      assert.equal(repFail.error, "job_lease_lost");
+      assert.equal(await Job.countDocuments({ key: `detect:${conn._id}` }), 0);
+    } finally {
+      repSpy.mock.restore();
+    }
+  });
+
+  await t.test("Scenario H: 60-album detect backlog finishes all albums 00-59 even as 3 healthy syncs advance completedThrough", async () => {
+    await reset();
+    const t0 = new Date("2026-11-27T10:00:00Z");
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: t0,
+      completedThrough: t0,
+    });
+    const albums = [];
+    for (let i = 0; i < 60; i += 1) {
+      albums.push(await seedAlbumWithBaseline({
+        title: `Sixty ${String(i).padStart(2, "0")}`,
+        artist: "Sixty Artist",
+        trackCount: 10,
+        reviewedAt: new Date(t0.getTime() - DAY),
+      }));
+      await seedMatchedScrobbles({
+        conn,
+        album: albums[i].album,
+        mapping: albums[i].mapping,
+        artist: "Sixty Artist",
+        title: `Sixty ${String(i).padStart(2, "0")}`,
+        startAt: new Date(t0.getTime() - (65 - i) * HOUR),
+        expiresAt: new Date(t0.getTime() + 29 * DAY),
+      });
+    }
+    const sortedAlbumIds = albums.map((item) => item.album.albumId).sort();
+    await enqueueJob("detect", `detect:${conn._id}`, { connectionId: String(conn._id) }, { runAt: t0 });
+
+    // Detect run 1 processes first 50 albums (00..49) using pinned cutoff t0 and yields pending.
+    const run1 = await runWorkerOnce(workerOptions({ clock: () => t0, types: ["detect"] }));
+    assert.equal(run1.status, "pending");
+    assert.equal(await Detection.countDocuments(), 50);
+    let job = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+    assert.equal(job.progress.detect.albumCursor, sortedAlbumIds[49]);
+    assert.equal(job.progress.detect.evaluatedThrough, t0.toISOString());
+
+    // Simulate 3 healthy sync cursor advances interleaved before detect resumes.
+    let latestCursor = t0;
+    for (let s = 1; s <= 3; s += 1) {
+      latestCursor = new Date(t0.getTime() + s * 5 * MINUTE);
+      await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, runAt: latestCursor });
+      const syncOut = await runWorkerOnce(workerOptions({ clock: () => latestCursor, types: ["sync"] }));
+      assert.equal(syncOut.status, "done");
+      assert.equal((await Connection.findById(conn._id).lean()).completedThrough.toISOString(), latestCursor.toISOString());
+    }
+
+    // Detect run 2 MUST continue pinned t0 generation from index 50..59 (NOT reset to 00..09!), then trigger follow-up rerun for latestCursor!
+    job = await Job.findOne({ key: `detect:${conn._id}` }).lean();
+    assert.equal(job.progress.detect.albumCursor, sortedAlbumIds[49]);
+    const run2 = await runWorkerOnce(workerOptions({ clock: () => new Date(Math.max(latestCursor.getTime(), job.runAt.getTime() + 1_000)), types: ["detect"] }));
+    assert.equal(run2.status, "pending");
+    assert.equal(await Detection.countDocuments(), 60, "all 60 albums 00-59 must be detected");
+
+    const run3 = await runWorkerOnce(workerOptions({ clock: () => new Date(latestCursor.getTime() + 2_000), types: ["detect"] }));
+    assert.equal(run3.status, "pending");
+    const run4 = await runWorkerOnce(workerOptions({ clock: () => new Date(latestCursor.getTime() + 3_000), types: ["detect"] }));
+    assert.equal(run4.status, "done");
+    assert.equal(await Detection.countDocuments(), 60);
+  });
+
+  await t.test("Scenario I: moderator mapping revoke racing detect read prevents automatic listen publication", async (t) => {
+    await reset();
+    const now = new Date("2026-11-27T10:00:00Z");
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: now,
+      completedThrough: now,
+      timeZone: "UTC",
+      autoDiaryEnabledAt: BASE_START,
+    });
+    const { album, mapping } = await seedAlbumWithBaseline({ title: "Race Album", artist: "Race Artist" });
+    const mCase = await MappingCase.create({
+      caseId: crypto.randomUUID(),
+      key: mapping.key,
+      artist: "Race Artist",
+      album: "Race Album",
+      artistKey: mapping.artistKey,
+      albumKey: mapping.albumKey,
+      status: "approved",
+      revision: 1,
+    });
+    await seedMatchedScrobbles({ conn, album, mapping, artist: "Race Artist", title: "Race Album", startAt: new Date(now.getTime() - HOUR) });
+    await enqueueJob("detect", `detect:${conn._id}`, { connectionId: String(conn._id) }, { runAt: now });
+
+    const prevModerators = process.env.MODERATOR_USER_IDS;
+    process.env.MODERATOR_USER_IDS = "moderator";
+    const pausedAfterBaselineRead = deferred();
+    const resumeAfterRevoke = deferred();
+    const origBulkWrite = Baselines.Head.bulkWrite.bind(Baselines.Head);
+    let intercepted = false;
+    const bulkSpy = t.mock.method(Baselines.Head, "bulkWrite", async function (...args) {
+      const out = await origBulkWrite(...args);
+      if (!intercepted) {
+        intercepted = true;
+        pausedAfterBaselineRead.resolve();
+        await resumeAfterRevoke.promise;
+      }
+      return out;
+    });
+    try {
+      const detectPromise = runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }));
+      await pausedAfterBaselineRead.promise;
+      await moderate(mCase.caseId, "revoke", { expectedRevision: 1, reason: "Wrong release" }, "moderator", { clock: () => now });
+      resumeAfterRevoke.resolve();
+      const firstResult = await detectPromise;
+      assert.equal(intercepted, true);
+      assert.ok(firstResult.processed);
+      assert.equal(await Listen.countDocuments(), 0, "revoked mapping race must never publish a Listen");
+      assert.equal(await AutomaticListenReceipt.countDocuments(), 0, "revoked mapping race must never create a receipt");
+    } finally {
+      bulkSpy.mock.restore();
+      if (prevModerators === undefined) delete process.env.MODERATOR_USER_IDS;
+      else process.env.MODERATOR_USER_IDS = prevModerators;
+    }
+  });
+
+  await t.test("Scenario J: cooldown preservation on terminal jobs, backoff preservation on settings updates, and detectBatchSize clamping", async (t) => {
+    await reset();
+    const now = new Date("2026-11-27T10:00:00Z");
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: now,
+      completedThrough: now,
+      timeZone: "UTC",
+      autoDiaryEnabledAt: BASE_START,
+    });
+    const cooldownEnd = new Date(now.getTime() + HOUR);
+    const key = `detect:${conn._id}`;
+    const { album, mapping } = await seedAlbumWithBaseline({ title: "Cooldown Album", artist: "Cooldown Artist" });
+    await seedMatchedScrobbles({ conn, album, mapping, artist: "Cooldown Artist", title: "Cooldown Album", startAt: new Date(now.getTime() - HOUR) });
+    await enqueueJob("detect", key, { connectionId: String(conn._id) }, { runAt: now });
+    assert.equal((await runWorkerOnce(workerOptions({ clock: () => now, types: ["detect"] }))).status, "done");
+    await Detection.updateOne({ connectionId: conn._id }, { $set: { holds: [], "plays.0.evidenceExpiresAt": new Date(now.getTime() - MINUTE) } });
+    await Job.updateOne(
+      { key },
+      { $set: { status: "done", terminalError: true, error: "detection_event_limit", attempts: 3, consecutiveFailures: 3, runAt: cooldownEnd } },
+    );
+
+    // Scheduler expiry scan during cooldown must NOT reopen or reset attempts.
+    assert.equal(await enqueueDetectionForExpiry({ enqueueJob, env: FULL_ENV, pilotAllowed, now }), 1);
+    let jobDoc = await Job.findOne({ key }).lean();
+    assert.equal(jobDoc.status, "done");
+    assert.equal(jobDoc.attempts, 3);
+    assert.equal(jobDoc.consecutiveFailures, 3);
+    assert.equal(jobDoc.runAt.toISOString(), cooldownEnd.toISOString());
+
+    // After cooldown expires, scheduler may reopen while preserving failure attempts/consecutiveFailures.
+    const afterCooldown = new Date(cooldownEnd.getTime() + 1_000);
+    await enqueueDetectionForExpiry({ enqueueJob, env: FULL_ENV, pilotAllowed, now: afterCooldown });
+    jobDoc = await Job.findOne({ key }).lean();
+    assert.equal(jobDoc.status, "pending");
+    assert.equal(jobDoc.attempts, 3);
+    assert.equal(jobDoc.consecutiveFailures, 3);
+
+    // Settings update (setTimeZone / setAutoDiary) on a retrying pending job must keep future runAt & error/consecutiveFailures.
+    const retryFuture = new Date(afterCooldown.getTime() + 15 * MINUTE);
+    await Job.updateOne({ key }, { $set: { status: "pending", runAt: retryFuture, error: "ECONNRESET", consecutiveFailures: 3, attempts: 3 } });
+    await setTimeZone({ userId: "user-1", body: { timeZone: "America/New_York" }, env: FULL_ENV, clock: () => afterCooldown });
+    await setAutoDiary({ userId: "user-1", body: { enabled: true }, env: FULL_ENV, clock: () => afterCooldown });
+    const retryingDoc = await Job.findOne({ key }).lean();
+    assert.equal(retryingDoc.status, "pending");
+    assert.equal(retryingDoc.runAt.toISOString(), retryFuture.toISOString());
+    assert.equal(retryingDoc.error, "ECONNRESET");
+    assert.equal(retryingDoc.consecutiveFailures, 3);
+
+    // Clamping check: detectBatchSize: 49 clamps each tx to 10 albums and each run to 50 albums.
+    await Detection.deleteMany({});
+    await Scrobble.deleteMany({});
+    const albums = [];
+    for (let i = 0; i < 55; i += 1) {
+      const seeded = await seedAlbumWithBaseline({
+        title: `Clamp ${String(i).padStart(2, "0")}`,
+        artist: "Clamp Artist",
+        trackCount: 10,
+      });
+      albums.push(seeded);
+      await seedMatchedScrobbles({
+        conn,
+        album: seeded.album,
+        mapping: seeded.mapping,
+        artist: "Clamp Artist",
+        title: `Clamp ${String(i).padStart(2, "0")}`,
+        startAt: new Date(afterCooldown.getTime() - (60 - i) * HOUR),
+        expiresAt: new Date(afterCooldown.getTime() + 29 * DAY),
+      });
+    }
+    await Job.updateOne({ key }, { $set: { status: "pending", runAt: afterCooldown, progress: {}, error: "", attempts: 0, consecutiveFailures: 0, terminalError: false } });
+    const batchEvents = [];
+    const clampRun = await runWorkerOnce(workerOptions({
+      clock: () => afterCooldown,
+      types: ["detect"],
+      detectBatchSize: 49,
+      diagnostics: (ev) => {
+        if (ev.type === "detect" && ev.stage === "reconcile") batchEvents.push(ev.albums);
+      },
+    }));
+    assert.equal(clampRun.status, "pending");
+    assert.deepEqual(batchEvents, Array(5).fill(MAX_DETECT_ALBUMS_PER_TRANSACTION));
+    assert.equal(batchEvents.reduce((a, b) => a + b, 0), MAX_DETECT_ALBUMS_PER_RUN);
+    assert.equal(await Detection.countDocuments(), MAX_DETECT_ALBUMS_PER_RUN);
+  });
+
+  await t.test("Scenario K: baseline head-fence rollback, single-pass vs chunked equivalence, and tx retry budget exhaustion", async () => {
+    await reset();
+    const now = new Date("2026-11-27T10:00:00Z");
+    const connA = await Connection.create({
+      userId: "user-1",
+      username: "listener-a",
+      usernameKey: "listener-a",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: now,
+      completedThrough: now,
+      timeZone: "UTC",
+      autoDiaryEnabledAt: BASE_START,
+    });
+    const connB = await Connection.create({
+      userId: "user-2",
+      username: "listener-b",
+      usernameKey: "listener-b",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: now,
+      completedThrough: now,
+      timeZone: "UTC",
+      autoDiaryEnabledAt: BASE_START,
+    });
+
+    const albums = [];
+    for (let i = 0; i < 15; i += 1) {
+      const trackCount = i < 10 ? 10 : 3;
+      const seeded = await seedAlbumWithBaseline({
+        title: `Equiv ${String(i).padStart(2, "0")}`,
+        artist: "Equiv Artist",
+        trackCount: 10,
+        reviewedAt: new Date(now.getTime() - DAY),
+      });
+      albums.push(seeded);
+      const startAt = new Date(now.getTime() - (20 - i) * HOUR);
+      await seedMatchedScrobbles({ conn: connA, album: seeded.album, mapping: seeded.mapping, artist: "Equiv Artist", title: `Equiv ${String(i).padStart(2, "0")}`, trackCount, startAt });
+      await seedMatchedScrobbles({ conn: connB, album: seeded.album, mapping: seeded.mapping, artist: "Equiv Artist", title: `Equiv ${String(i).padStart(2, "0")}`, trackCount, startAt });
+    }
+
+    // 1) Head-fence rollback assertion when detect batch throws job_lease_lost after baselinesForAlbums runs.
+    const headBefore = await Baselines.Head.findOne({ targetId: albums[0].album.albumId }).lean();
+    await enqueueJob("detect", `detect:${connB._id}`, { connectionId: String(connB._id) }, { runAt: now });
+    const failEnv = { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "user-1,user-2" };
+    const headFail = await runWorkerOnce(workerOptions({
+      clock: () => now,
+      env: failEnv,
+      types: ["detect"],
+      detectBatchSize: 4,
+      sessionFactory: async () => {
+        const session = await mongoose.startSession();
+        const orig = session.withTransaction.bind(session);
+        session.withTransaction = (fn) => orig(async () => {
+          await fn();
+          throw new WorkerError("job_lease_lost");
+        });
+        return session;
+      },
+    }));
+    assert.equal(headFail.error, "job_lease_lost");
+    const headAfterFail = await Baselines.Head.findOne({ targetId: albums[0].album.albumId }).lean();
+    assert.equal(headAfterFail.workerFence || "", headBefore.workerFence || "");
+
+    // 2) Full single-pass vs multi-chunk equivalence comparison.
+    const singleSession = await mongoose.startSession();
+    try {
+      await singleSession.withTransaction(async () => {
+        await reconcileConnection({ connectionId: connA._id, clock: () => now, session: singleSession, env: failEnv });
+      });
+    } finally {
+      await singleSession.endSession();
+    }
+
+    await Job.updateOne({ key: `detect:${connB._id}` }, { $set: { runAt: now, attempts: 0, consecutiveFailures: 0, error: "" } });
+    let chunkClock = now;
+    let statusB = "pending";
+    let safety = 0;
+    while (statusB !== "done" && safety < 10) {
+      safety += 1;
+      let elapsed = 0;
+      const stepRes = await runWorkerOnce(workerOptions({
+        clock: () => chunkClock,
+        env: failEnv,
+        types: ["detect"],
+        detectBatchSize: 4,
+        elapsedClock: () => elapsed,
+        diagnostics: (ev) => {
+          if (ev.stage === "reconcile") elapsed += DETECT_RUN_BUDGET_MS / 2;
+        },
+      }));
+      statusB = stepRes.status;
+      const j = await Job.findOne({ key: `detect:${connB._id}` }).lean();
+      if (j?.runAt && j.runAt > chunkClock) chunkClock = new Date(j.runAt.getTime() + 100);
+    }
+    assert.equal(statusB, "done");
+
+    const normalizeDetections = (rows) => rows.map((d) => ({
+      albumId: d.albumId,
+      holds: [...(d.holds || [])].sort(),
+      plays: (d.plays || []).map((p) => ({
+        ordinal: p.ordinal,
+        distinct: p.distinct,
+        required: p.required,
+        coverage: p.coverage,
+        publication: p.publication || null,
+        proposedDate: p.proposedDate || null,
+      })),
+    })).sort((a, b) => a.albumId.localeCompare(b.albumId));
+
+    const detA = normalizeDetections(await Detection.find({ connectionId: connA._id }).lean());
+    const detB = normalizeDetections(await Detection.find({ connectionId: connB._id }).lean());
+    assert.equal(detA.length, 15);
+    assert.deepEqual(detB, detA);
+    assert.equal(await Listen.countDocuments({ userId: "user-1" }), 10);
+    assert.equal(await Listen.countDocuments({ userId: "user-2" }), 10);
+    assert.equal(await AutomaticListenReceipt.countDocuments({ userId: "user-1" }), 10);
+    assert.equal(await AutomaticListenReceipt.countDocuments({ userId: "user-2" }), 10);
+
+    // 3) Exhausting detect_transaction_retry_budget_exceeded sets error + consecutiveFailures + backoff.
+    await enqueueJob("detect", `detect:${connB._id}`, { connectionId: String(connB._id) }, { reopenDone: true, runAt: chunkClock });
+    let budgetElapsed = 0;
+    const budgetFail = await runWorkerOnce(workerOptions({
+      clock: () => chunkClock,
+      env: failEnv,
+      types: ["detect"],
+      leaseMs: 20_000,
+      elapsedClock: () => budgetElapsed,
+      sessionFactory: async () => {
+        const session = await mongoose.startSession();
+        const orig = session.withTransaction.bind(session);
+        session.withTransaction = (fn) => orig(async () => {
+          budgetElapsed += 15_000;
+          return fn();
+        });
+        return session;
+      },
+    }));
+    assert.equal(budgetFail.status, "error");
+    assert.equal(budgetFail.error, "detect_transaction_retry_budget_exceeded");
+    const jobAfterBudget = await Job.findOne({ key: `detect:${connB._id}` }).lean();
+    assert.equal(jobAfterBudget.status, "pending");
+    assert.equal(jobAfterBudget.error, "detect_transaction_retry_budget_exceeded");
+    assert.equal(jobAfterBudget.consecutiveFailures, 1);
+    assert.ok(jobAfterBudget.runAt.getTime() > chunkClock.getTime());
   });
 });

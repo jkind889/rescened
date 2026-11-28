@@ -380,3 +380,88 @@ test("main periodic checkFreshness logs alerts, stays silent on healthy empty sc
   ]);
   assert.equal(throwingHarness.logs.join("\n").includes("secret"), false);
 });
+
+test("sanitizeErrorCode allowlist replaces unapproved ASCII tokens in diagnostics, failures, and freshness errors", async () => {
+  const logs = [];
+  const sensitiveToken = "sk_live_secret_token_12345";
+  const sensitiveJwt = "Bearer.secret.jwt";
+  logDiagnostic({
+    type: "sync",
+    stage: "persist",
+    jobId: "0123456789abcdef",
+    workerId: "replica-1",
+    status: "error",
+    errorCode: sensitiveToken,
+    causeCode: sensitiveJwt,
+    leaseLost: false,
+  }, (line) => logs.push(line));
+  const diag = JSON.parse(logs[0].slice("Listening worker progress: ".length));
+  assert.equal(diag.errorCode, "listening_job_failed");
+  assert.equal(diag.causeCode, "listening_job_failed");
+
+  let step = 0;
+  let now = 0;
+  const { run, logs: loopLogs } = harness({
+    clock: () => now,
+    schedulers: [],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => {
+      throw Object.assign(new Error("raw error message"), { code: sensitiveToken, name: sensitiveJwt });
+    },
+    runWorkerOnce: async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          processed: true,
+          status: "error",
+          type: "detect",
+          jobId: "0123456789abcdef",
+          attempt: 1,
+          stage: sensitiveToken,
+          error: sensitiveToken,
+          cause: sensitiveJwt,
+        };
+      }
+      if (step === 2) {
+        throw Object.assign(new Error("pass failed"), { code: sensitiveJwt });
+      }
+      return { processed: false };
+    },
+    step: ({ sleeps, stop }) => {
+      now += 1_000;
+      if (sleeps.length >= 2) stop();
+    },
+  });
+  await run;
+
+  const joined = `${logs.join("\n")}\n${loopLogs.join("\n")}`;
+  assert.equal(joined.includes(sensitiveToken), false);
+  assert.equal(joined.includes(sensitiveJwt), false);
+  assert.ok(loopLogs.some((line) => line.includes("Listening worker job failed: listening_job_failed ")));
+  assert.ok(loopLogs.some((line) => line.includes('"stage":"job"')));
+  assert.ok(loopLogs.some((line) => line.includes("Listening worker pass failed: LISTENING_WORKER_PASS_FAILED")));
+  assert.ok(loopLogs.some((line) => line.includes("Listening worker freshness check failed: LISTENING_FRESHNESS_FAILED")));
+});
+
+test("main runs periodic checkFreshness between slow jobs inside a single pass", async () => {
+  let now = 0;
+  let jobs = 0;
+  const checkedAtJob = [];
+  const { run } = harness({
+    clock: () => now,
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async () => {
+      checkedAtJob.push(jobs);
+      return { status: "ok", healthy: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    runWorkerOnce: async () => {
+      jobs += 1;
+      now += 3 * 60_000;
+      return { processed: jobs < 5 };
+    },
+    step: ({ stop }) => stop(),
+  });
+  await run;
+  assert.deepEqual(checkedAtJob, [0, 2, 4]);
+});
