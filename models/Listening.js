@@ -83,6 +83,7 @@ scrobbleSchema.index({ connectionId: 1, identityKey: 1 }, { unique: true });
 scrobbleSchema.index({ artistKey: 1, albumKey: 1, resolution: 1 });
 // Owner event pages sort one connection's scrobbles newest first.
 scrobbleSchema.index({ connectionId: 1, playedAt: -1, _id: -1 });
+scrobbleSchema.index({ connectionId: 1, artistKey: 1, albumKey: 1 });
 
 const mappingCaseSchema = new mongoose.Schema({
   caseId: uuid,
@@ -95,6 +96,7 @@ const mappingCaseSchema = new mongoose.Schema({
   normalizationVersion: { type: Number, required: true, enum: [1], default: 1 },
   status: { type: String, required: true, enum: ["pending", "approved", "rejected", "no_catalog_match"], default: "pending" },
   revision: { type: Number, required: true, min: 1, default: 1 },
+  discoveryGeneration: { type: Number, required: true, min: 0, default: 0 },
   encounterCount: { type: Number, required: true, min: 0, default: 0 },
   // Distinct connections with retained unresolved scrobbles, refreshed on each new one. Stores no user IDs.
   listenerCount: { type: Number, required: true, min: 0, default: 0 },
@@ -132,6 +134,8 @@ const albumMappingSchema = new mongoose.Schema({
 albumMappingSchema.index({ artistKey: 1, albumKey: 1, status: 1 });
 // The worker's stale-mapping pass scans active mappings.
 albumMappingSchema.index({ status: 1 });
+// Batched detection reconciliation loads active mappings for a bounded album chunk.
+albumMappingSchema.index({ status: 1, albumId: 1 });
 
 const mappingAuditSchema = new mongoose.Schema({
   auditId: uuid,
@@ -152,11 +156,20 @@ const jobSchema = new mongoose.Schema({
   runAt: { type: Date, required: true, default: Date.now },
   leaseUntil: { type: Date, default: null },
   leaseToken: { type: String, default: "" },
+  leaseOwner: { type: String, default: "" },
   attempts: { type: Number, required: true, min: 0, default: 0 },
+  consecutiveFailures: { type: Number, required: true, min: 0, default: 0 },
+  terminalError: { type: Boolean, required: true, default: false },
+  requestGeneration: { type: Number, required: true, min: 0, default: 0 },
+  rerunRequested: { type: Boolean, required: true, default: false },
+  rerunPayload: { type: mongoose.Schema.Types.Mixed, default: null },
+  rerunRunAt: { type: Date, default: null },
+  rerunResetBackoff: { type: Boolean, required: true, default: false },
   progress: { type: mongoose.Schema.Types.Mixed, default: {} },
   error: { type: String, default: "" },
 }, { timestamps: true });
 jobSchema.index({ status: 1, runAt: 1, leaseUntil: 1 });
+jobSchema.index({ type: 1, status: 1, runAt: 1 });
 // Bound the active catalog backlog without scanning historical discovery jobs.
 jobSchema.index({ type: 1, status: 1 }, { partialFilterExpression: { "payload.catalogAlbumId": { $exists: true } } });
 // Connection cleanup retires that connection's other jobs.
@@ -267,6 +280,8 @@ const detectionSchema = new mongoose.Schema({
   expiresAt: { type: Date, required: true, index: { expires: 0 } },
 }, { timestamps: true });
 detectionSchema.index({ connectionId: 1, eventIds: 1 });
+// Batched detection discovery, reconciliation, and publication scope by connection and album.
+detectionSchema.index({ connectionId: 1, albumId: 1 });
 detectionSchema.index({ userId: 1, startedAt: -1 });
 // Owner detection pages sort one connection's sessions newest first.
 detectionSchema.index({ connectionId: 1, startedAt: -1, _id: -1 });
