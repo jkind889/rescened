@@ -45,6 +45,15 @@ test("validateHealthchecksPingUrl accepts strict HTTPS UUID and ping-key/slug UR
     url: FAKE_SLUG_URL,
     errorCode: null,
   });
+  for (const slug of ["start", "fail", "log"]) {
+    const slugUrl = `https://hc-ping.com/${FAKE_KEY}/${slug}`;
+    assert.deepEqual(validateHealthchecksPingUrl(slugUrl), {
+      enabled: true,
+      valid: true,
+      url: slugUrl,
+      errorCode: null,
+    });
+  }
 });
 
 test("validateHealthchecksPingUrl fails closed on non-HTTPS, wrong host, query, fragment, auth, port, or state modifiers", () => {
@@ -68,10 +77,9 @@ test("validateHealthchecksPingUrl fails closed on non-HTTPS, wrong host, query, 
     `${FAKE_UUID_URL}/log`,
     `${FAKE_UUID_URL}/1`,
     `${FAKE_UUID_URL}/0`,
-    `https://hc-ping.com/${FAKE_KEY}/fail`,
-    `https://hc-ping.com/${FAKE_KEY}/start`,
-    `https://hc-ping.com/${FAKE_KEY}/log`,
     `${FAKE_SLUG_URL}/fail`,
+    `${FAKE_SLUG_URL}/start`,
+    `${FAKE_SLUG_URL}/log`,
     `https://hc-ping.com/${FAKE_UUID.slice(0, 8)} extra`,
     `https://hc-ping.com/short/slug`,
     "https://hc-ping.com/",
@@ -172,4 +180,37 @@ test("pingHealthchecks isolates HTTP errors, timeouts, caller abort, and network
   });
   assert.deepEqual(arbitraryThrow, { ok: false, status: null, errorCode: "HEALTHCHECKS_PING_FAILED" });
   assert.equal(JSON.stringify(arbitraryThrow).includes(FAKE_UUID), false);
+
+  // Hard deadline when fetchImpl ignores signal and never resolves.
+  const stuckFetchTimeout = await pingHealthchecks(FAKE_UUID_URL, {
+    timeoutMs: 15,
+    fetchImpl: () => new Promise(() => {}),
+  });
+  assert.deepEqual(stuckFetchTimeout, { ok: false, status: null, errorCode: "HEALTHCHECKS_PING_TIMEOUT" });
+
+  // Hard deadline when response.body.cancel() hangs after headers arrive.
+  const stuckCancelTimeout = await pingHealthchecks(FAKE_UUID_URL, {
+    timeoutMs: 15,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      body: { cancel: () => new Promise(() => {}) },
+    }),
+  });
+  assert.deepEqual(stuckCancelTimeout, { ok: false, status: null, errorCode: "HEALTHCHECKS_PING_TIMEOUT" });
+
+  // Caller AbortSignal wins promptly even when fetchImpl ignores signal.
+  const stuckAbortController = new AbortController();
+  const stuckAbortPromise = pingHealthchecks(FAKE_UUID_URL, {
+    timeoutMs: 5_000,
+    signal: stuckAbortController.signal,
+    fetchImpl: () => new Promise(() => {}),
+  });
+  stuckAbortController.abort();
+  assert.deepEqual(await stuckAbortPromise, {
+    ok: false,
+    status: null,
+    aborted: true,
+    errorCode: "HEALTHCHECKS_PING_ABORTED",
+  });
 });

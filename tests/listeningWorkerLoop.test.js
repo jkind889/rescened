@@ -839,30 +839,41 @@ test("healthcheck tolerates a single transient job error and isolates network ou
 test("hard hang inside worker pass sends zero pings, and unverified scope or scheduler failures withhold pings until recovery", async () => {
   const fakePingUrl = "https://hc-ping.com/00000000-0000-4000-8000-000000000000";
 
-  // 1) Hard hang: worker never completes pass -> only initial before-job check, zero background timer pings.
+  // 1) Hard hang: healthy worker sends initial t=0 ping, then stalls inside runWorkerOnce across multiple due intervals without firing any background pings.
   let hangNow = 0;
   let hangPings = 0;
+  let releaseHang;
+  let markHangEntered;
+  const hangEntered = new Promise((resolve) => { markHangEntered = resolve; });
+  const hangStall = new Promise((resolve) => { releaseHang = resolve; });
   const hangSignals = new EventEmitter();
   const hang = harness({
     signals: hangSignals,
     clock: () => hangNow,
     env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", HEALTHCHECKS_PING_URL: fakePingUrl },
     schedulers: [],
-    freshnessIntervalMs: 5 * 60_000,
-    checkFreshness: async () => ({ status: "alert", healthy: false, scopeValid: true, alertReasons: ["stale_completed_through"] }),
+    freshnessIntervalMs: 15,
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       hangPings += 1;
-      return { ok: true, status: 200 };
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
     },
     runWorkerOnce: async () => {
-      hangNow += 30 * 60_000;
-      hangSignals.emit("SIGTERM");
+      markHangEntered();
+      await hangStall;
       return { processed: false };
     },
-    step: () => assert.fail("should exit immediately after hang test"),
+    step: () => assert.fail("should exit on SIGTERM after hang releases without sleeping"),
   });
+  await hangEntered;
+  assert.equal(hangPings, 1);
+  hangNow += 30 * 60_000;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(hangPings, 1);
+  hangSignals.emit("SIGTERM");
+  releaseHang();
   await hang.run;
-  assert.equal(hangPings, 0);
+  assert.equal(hangPings, 1);
 
   // 2) Unverified scope fails closed; persistent scheduler failure (>= 2) withholds ping until recovered.
   let now = 0;

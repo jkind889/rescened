@@ -467,20 +467,24 @@ test("collectSyncFreshness scopes connection-owned jobs to eligible pilot owners
   assert.equal(scoped.activeConnections, 1);
   assert.equal(scoped.pausedConnections, 1);
   assert.deepEqual(capturedConnFilter, { state: { $in: ["active", "paused"] }, userId: { $in: ["current-pilot"] } });
-  assert.equal(capturedJobFilters.length, 2);
+  assert.equal(capturedJobFilters.length, 1);
   assert.deepEqual(capturedJobFilters[0], {
-    status: { $in: ["pending", "running"] },
     $or: [
-      { type: { $in: ["cleanup", "reprocess", "discovery"] } },
-      { type: { $in: ["sync", "sweep"] }, "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001"] } },
-      { type: "detect", "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] } },
+      {
+        status: { $in: ["pending", "running"] },
+        $or: [
+          { type: { $in: ["cleanup", "reprocess", "discovery"] } },
+          { type: { $in: ["sync", "sweep"] }, "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001"] } },
+          { type: "detect", "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] } },
+        ],
+      },
+      {
+        type: "detect",
+        status: "done",
+        "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] },
+        $or: [{ terminalError: true }, { error: { $nin: ["", null] } }],
+      },
     ],
-  });
-  assert.deepEqual(capturedJobFilters[1], {
-    type: "detect",
-    status: "done",
-    "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] },
-    $or: [{ terminalError: true }, { error: { $nin: ["", null] } }],
   });
 });
 
@@ -586,6 +590,20 @@ test("fail-closed scope matrix rejects missing DB name, wrong DB, missing flags,
       connections: [activeConn],
       pausedConnections: 0,
       scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_actual_db", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "unexpected_database_name",
+    },
+    {
+      name: "unexpected db name trailing NBSP",
+      connections: [activeConn],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db\u00A0", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "unexpected_database_name",
+    },
+    {
+      name: "unexpected db name trailing ASCII space",
+      connections: [activeConn],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db ", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
       expectedReason: "unexpected_database_name",
     },
     {
