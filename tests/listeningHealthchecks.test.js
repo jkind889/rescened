@@ -26,7 +26,7 @@ test("validateHealthchecksPingUrl disables gracefully when unset or blank", () =
   }
 });
 
-test("validateHealthchecksPingUrl accepts strict HTTPS UUID and ping-key/slug URLs", () => {
+test("validateHealthchecksPingUrl accepts only strict HTTPS standard UUID success URLs on hc-ping.com or hchk.io", () => {
   assert.deepEqual(validateHealthchecksPingUrl(FAKE_UUID_URL), {
     enabled: true,
     valid: true,
@@ -39,24 +39,9 @@ test("validateHealthchecksPingUrl accepts strict HTTPS UUID and ping-key/slug UR
     url: `https://hchk.io/${FAKE_UUID}`,
     errorCode: null,
   });
-  assert.deepEqual(validateHealthchecksPingUrl(FAKE_SLUG_URL), {
-    enabled: true,
-    valid: true,
-    url: FAKE_SLUG_URL,
-    errorCode: null,
-  });
-  for (const slug of ["start", "fail", "log"]) {
-    const slugUrl = `https://hc-ping.com/${FAKE_KEY}/${slug}`;
-    assert.deepEqual(validateHealthchecksPingUrl(slugUrl), {
-      enabled: true,
-      valid: true,
-      url: slugUrl,
-      errorCode: null,
-    });
-  }
 });
 
-test("validateHealthchecksPingUrl fails closed on non-HTTPS, wrong host, query, fragment, auth, port, or state modifiers", () => {
+test("validateHealthchecksPingUrl fails closed on non-HTTPS, wrong host, slug aliases, query, fragment, auth, port, or state modifiers", () => {
   const invalidUrls = [
     12345,
     {},
@@ -77,9 +62,15 @@ test("validateHealthchecksPingUrl fails closed on non-HTTPS, wrong host, query, 
     `${FAKE_UUID_URL}/log`,
     `${FAKE_UUID_URL}/1`,
     `${FAKE_UUID_URL}/0`,
+    FAKE_SLUG_URL,
+    `https://hc-ping.com/${FAKE_KEY}/start`,
+    `https://hc-ping.com/${FAKE_KEY}/fail`,
+    `https://hc-ping.com/${FAKE_KEY}/log`,
     `${FAKE_SLUG_URL}/fail`,
     `${FAKE_SLUG_URL}/start`,
     `${FAKE_SLUG_URL}/log`,
+    `https://hc-ping.com/foo/../${FAKE_UUID}`,
+    `https://hc-ping.com\\${FAKE_UUID}`,
     `https://hc-ping.com/${FAKE_UUID.slice(0, 8)} extra`,
     `https://hc-ping.com/short/slug`,
     "https://hc-ping.com/",
