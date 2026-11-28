@@ -81,9 +81,26 @@ async function main(options = {}) {
   signals.once("SIGINT", stop);
   signals.once("SIGTERM", stop);
 
-  let lastScheduledAt = -Infinity;
+  const schedulerStates = schedulers.map(() => ({ nextRunAt: -Infinity, failures: 0 }));
   let lastFreshnessCheckAt = -Infinity;
   let consecutiveFailures = 0;
+
+  async function runDueSchedulers() {
+    for (let i = 0; i < schedulers.length && !stopping; i += 1) {
+      const state = schedulerStates[i];
+      if (clock() < state.nextRunAt) continue;
+      try {
+        await schedulers[i]({ env });
+        state.failures = 0;
+        state.nextRunAt = clock() + SCHEDULE_INTERVAL_MS;
+      } catch (error) {
+        state.failures += 1;
+        const delay = failureDelay(state.failures);
+        state.nextRunAt = clock() + delay;
+        log(`Listening worker schedule failed: ${errorCode(error, "LISTENING_WORKER_SCHEDULE_FAILED")} (attempt ${state.failures}, retrying in ${Math.round(delay / 1000)}s)`);
+      }
+    }
+  }
 
   async function maybeCheckFreshness() {
     if (stopping || !(freshnessIntervalMs > 0) || clock() - lastFreshnessCheckAt < freshnessIntervalMs) return;
@@ -108,10 +125,7 @@ async function main(options = {}) {
         for (; processed < JOBS_PER_PASS && !stopping; processed += 1) {
           // Check between jobs, not only after 100 jobs. A continuous backlog
           // must not stop newly due regular syncs or freshness checks from running on time.
-          if (clock() - lastScheduledAt >= SCHEDULE_INTERVAL_MS) {
-            for (const schedule of schedulers) await schedule({ env });
-            lastScheduledAt = clock();
-          }
+          await runDueSchedulers();
           await maybeCheckFreshness();
           const result = await runOnce({ env, workerId, diagnostics: (event) => logDiagnostic(event, log) });
           if (result.status === "error") {
