@@ -1838,6 +1838,267 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(caseSnap.discoveryGeneration, 2);
     assert.equal(caseSnap.discoveryError, "");
     assert.equal(caseSnap.refreshedAt.toISOString(), tEvenNewer.toISOString());
+
+    // Subcase 4c (Finding 1): failed MappingCase.findOne() before snapshot leaves case state untouched and records error only on Job.
+    await Job.deleteMany({ type: "discovery" });
+    const lookupCase = await MappingCase.create({
+      caseId: crypto.randomUUID(),
+      key: mappingKey("Lookup Fail Artist", "Lookup Fail Album"),
+      artist: "Lookup Fail Artist",
+      album: "Lookup Fail Album",
+      artistKey: normalize("Lookup Fail Artist"),
+      albumKey: normalize("Lookup Fail Album"),
+      status: "pending",
+      revision: 1,
+      discoveryGeneration: 0,
+      evidenceHash: "lookup-init",
+      discoveryError: "old_err",
+    });
+    const lookupOldKey = `discovery:${lookupCase.key}:1`;
+    const lookupNewKey = `discovery:${lookupCase.caseId}`;
+    const tLookupOld = new Date("2026-11-27T10:10:00Z");
+    const tLookupNew = new Date(tLookupOld.getTime() + 5_000);
+    await enqueueJob("discovery", lookupOldKey, { caseId: lookupCase.caseId, key: lookupCase.key }, { runAt: tLookupOld });
+    const pausedOldLookup = deferred();
+    const resumeOldLookup = deferred();
+    let interceptedLookup = false;
+    const origCaseFindOne = MappingCase.findOne.bind(MappingCase);
+    const lookupSpy = t.mock.method(MappingCase, "findOne", function (filter, ...rest) {
+      const query = origCaseFindOne(filter, ...rest);
+      if (!interceptedLookup && filter?.caseId === lookupCase.caseId && filter?.key === lookupCase.key && query && typeof query.exec === "function") {
+        interceptedLookup = true;
+        const origExec = query.exec.bind(query);
+        query.exec = async function () {
+          pausedOldLookup.resolve();
+          await resumeOldLookup.promise;
+          throw Object.assign(new Error("lookup unavailable"), { code: "lastfm_unavailable" });
+        };
+        void origExec;
+      }
+      return query;
+    });
+    let oldLookupPromise;
+    try {
+      oldLookupPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-lookup-old",
+        clock: () => tLookupOld,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            throw new Error("discover must not run when MappingCase.findOne fails");
+          },
+        },
+      }));
+      await pausedOldLookup.promise;
+
+      await enqueueJob("discovery", lookupNewKey, { caseId: lookupCase.caseId, key: lookupCase.key }, { runAt: tLookupNew });
+      const newLookupRes = await runWorkerOnce(workerOptions({
+        workerId: "disc-lookup-new",
+        clock: () => tLookupNew,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            return { incomplete: false, candidates: [], evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }], evidenceHash: "lookup-clean" };
+          },
+        },
+      }));
+      assert.equal(newLookupRes.status, "done");
+
+      resumeOldLookup.resolve();
+      const oldLookupRes = await oldLookupPromise;
+      assert.equal(oldLookupRes.status, "error");
+      assert.equal(oldLookupRes.error, "lastfm_unavailable");
+      const oldLookupJob = await Job.findOne({ key: lookupOldKey }).lean();
+      assert.equal(oldLookupJob.status, "pending");
+      assert.equal(oldLookupJob.error, "lastfm_unavailable");
+      const afterLookupCase = await MappingCase.findOne({ caseId: lookupCase.caseId }).lean();
+      assert.equal(afterLookupCase.discoveryError, "");
+      assert.equal(afterLookupCase.discoveryGeneration, 1);
+      assert.equal(afterLookupCase.evidenceHash, "lookup-clean");
+      assert.equal(afterLookupCase.refreshedAt.toISOString(), tLookupNew.toISOString());
+    } finally {
+      resumeOldLookup.resolve();
+      lookupSpy.mock.restore();
+    }
+
+    // Subcase 4d (Finding 2): older timeout captures same generation before newer moderator_refresh succeeds; newer refresh commits cleanly.
+    await Job.deleteMany({ type: "discovery" });
+    const timeoutRaceCase = await MappingCase.create({
+      caseId: crypto.randomUUID(),
+      key: mappingKey("Timeout Race Artist", "Timeout Race Album"),
+      artist: "Timeout Race Artist",
+      album: "Timeout Race Album",
+      artistKey: normalize("Timeout Race Artist"),
+      albumKey: normalize("Timeout Race Album"),
+      status: "pending",
+      revision: 1,
+      discoveryGeneration: 0,
+      evidenceHash: "hash-init",
+      discoveryError: "",
+    });
+    const tTimeoutStart = new Date("2026-11-27T10:20:00Z");
+    const tRefreshStart = new Date("2026-11-27T10:21:00Z");
+    const timeoutOldKey = `discovery:${timeoutRaceCase.key}:1`;
+    const refreshNewKey = `discovery:${timeoutRaceCase.caseId}`;
+    await enqueueJob("discovery", timeoutOldKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { runAt: tTimeoutStart });
+    const pausedOldTimeout = deferred();
+    const resumeOldTimeout = deferred();
+    const pausedNewRefresh = deferred();
+    const resumeNewRefresh = deferred();
+    let oldTimeoutPromise;
+    let newRefreshPromise;
+    try {
+      oldTimeoutPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-timeout-old",
+        clock: () => tTimeoutStart,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            pausedOldTimeout.resolve();
+            await resumeOldTimeout.promise;
+            throw Object.assign(new Error("timed out"), { code: "lastfm_timeout" });
+          },
+        },
+      }));
+      await pausedOldTimeout.promise;
+
+      await enqueueJob("discovery", refreshNewKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { runAt: tRefreshStart });
+      newRefreshPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-refresh-new",
+        clock: () => tRefreshStart,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            pausedNewRefresh.resolve();
+            await resumeNewRefresh.promise;
+            return {
+              incomplete: false,
+              candidates: [],
+              evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }],
+              evidenceHash: "hash-fresh-after-timeout",
+            };
+          },
+        },
+      }));
+      await pausedNewRefresh.promise;
+
+      resumeOldTimeout.resolve();
+      const timeoutOldRes = await oldTimeoutPromise;
+      assert.equal(timeoutOldRes.error, "lastfm_timeout");
+      const midTimeoutCase = await MappingCase.findOne({ caseId: timeoutRaceCase.caseId }).lean();
+      assert.equal(midTimeoutCase.discoveryError, "lastfm_timeout");
+      assert.equal(midTimeoutCase.discoveryGeneration, 0);
+
+      resumeNewRefresh.resolve();
+      const refreshNewRes = await newRefreshPromise;
+      assert.equal(refreshNewRes.status, "done");
+      const afterTimeoutRaceCase = await MappingCase.findOne({ caseId: timeoutRaceCase.caseId }).lean();
+      assert.equal(afterTimeoutRaceCase.evidenceHash, "hash-fresh-after-timeout");
+      assert.equal(afterTimeoutRaceCase.discoveryError, "");
+      assert.equal(afterTimeoutRaceCase.discoveryGeneration, 1);
+      assert.equal(afterTimeoutRaceCase.refreshedAt.toISOString(), tRefreshStart.toISOString());
+    } finally {
+      resumeOldTimeout.resolve();
+      resumeNewRefresh.resolve();
+    }
+
+    // Subcase 4e: incomplete discovery capturing same generation does not block concurrent newer moderator_refresh.
+    await Job.deleteMany({ type: "discovery" });
+    const tIncOld = new Date("2026-11-27T10:25:00Z");
+    const tIncNew = new Date("2026-11-27T10:26:00Z");
+    const incOldKey = `discovery:${timeoutRaceCase.key}:2`;
+    await enqueueJob("discovery", incOldKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { runAt: tIncOld });
+    const pausedOldInc = deferred();
+    const resumeOldInc = deferred();
+    const pausedNewIncRefresh = deferred();
+    const resumeNewIncRefresh = deferred();
+    try {
+      const oldIncPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-inc-old",
+        clock: () => tIncOld,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            pausedOldInc.resolve();
+            await resumeOldInc.promise;
+            return { incomplete: true, candidates: [], evidence: [{ source: "candidate_discovery" }], evidenceHash: "hash-incomplete-ignore" };
+          },
+        },
+      }));
+      await pausedOldInc.promise;
+
+      await enqueueJob("discovery", refreshNewKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { reopenDone: true, runAt: tIncNew });
+      const newIncRefreshPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-inc-refresh-new",
+        clock: () => tIncNew,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            pausedNewIncRefresh.resolve();
+            await resumeNewIncRefresh.promise;
+            return {
+              incomplete: false,
+              candidates: [],
+              evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }],
+              evidenceHash: "hash-fresh-after-incomplete",
+            };
+          },
+        },
+      }));
+      await pausedNewIncRefresh.promise;
+
+      resumeOldInc.resolve();
+      const oldIncRes = await oldIncPromise;
+      assert.equal(oldIncRes.error, "discovery_incomplete");
+      const midIncCase = await MappingCase.findOne({ caseId: timeoutRaceCase.caseId }).lean();
+      assert.equal(midIncCase.discoveryGeneration, 1);
+
+      resumeNewIncRefresh.resolve();
+      const newIncRefreshRes = await newIncRefreshPromise;
+      assert.equal(newIncRefreshRes.status, "done");
+      const afterIncRaceCase = await MappingCase.findOne({ caseId: timeoutRaceCase.caseId }).lean();
+      assert.equal(afterIncRaceCase.evidenceHash, "hash-fresh-after-incomplete");
+      assert.equal(afterIncRaceCase.discoveryError, "");
+      assert.equal(afterIncRaceCase.discoveryGeneration, 2);
+      assert.equal(afterIncRaceCase.refreshedAt.toISOString(), tIncNew.toISOString());
+    } finally {
+      resumeOldInc.resolve();
+      resumeNewIncRefresh.resolve();
+    }
+
+    // Subcase 4f: post-MappingCase.updateOne lease expiry inside finalizeFailedJob rolls back discoveryError and refreshedAt.
+    await Job.deleteMany({ type: "discovery" });
+    const tDiscExpire = new Date("2026-11-27T10:30:00Z");
+    const discExpireBefore = tIncNew;
+    await enqueueJob("discovery", refreshNewKey, { caseId: timeoutRaceCase.caseId, key: timeoutRaceCase.key }, { reopenDone: true, runAt: tDiscExpire });
+    let discFailClock = tDiscExpire;
+    const origCaseUpdateOne = MappingCase.updateOne.bind(MappingCase);
+    const discFailExpirySpy = t.mock.method(MappingCase, "updateOne", async function (filter, update, opts) {
+      const res = await origCaseUpdateOne(filter, update, opts);
+      if (update?.$set?.discoveryError === "lastfm_timeout" && opts?.session) {
+        discFailClock = new Date(tDiscExpire.getTime() + leaseMs + 5_000);
+      }
+      return res;
+    });
+    try {
+      const discLeaseFail = await runWorkerOnce(workerOptions({
+        workerId: "disc-fail-stale",
+        leaseMs,
+        clock: () => discFailClock,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            throw Object.assign(new Error("timed out"), { code: "lastfm_timeout" });
+          },
+        },
+      }));
+      assert.equal(discLeaseFail.error, "job_lease_lost");
+      const caseAfterLeaseFail = await MappingCase.findOne({ caseId: timeoutRaceCase.caseId }).lean();
+      assert.equal(caseAfterLeaseFail.discoveryError, "");
+      assert.equal(caseAfterLeaseFail.refreshedAt.toISOString(), discExpireBefore.toISOString());
+    } finally {
+      discFailExpirySpy.mock.restore();
+    }
   });
 
   await t.test("Scenario H: 60-album detect backlog finishes all albums 00-59 even as 3 healthy syncs advance completedThrough", async () => {
@@ -1925,24 +2186,39 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     await enqueueJob("detect", `detect:${raceConn._id}`, { connectionId: String(raceConn._id) }, { runAt: tRace1 });
     await enqueueJob("sync", `sync:${raceConn._id}`, { connectionId: String(raceConn._id), connectionRevision: 1 }, { runAt: tRace2 });
 
-    const pausedAfterSyncEnqueue = deferred();
-    const resumeSyncCommit = deferred();
-    let interceptedSyncPendingFence = false;
-    const origJobFau = Job.findOneAndUpdate.bind(Job);
-    const syncRaceSpy = t.mock.method(Job, "findOneAndUpdate", function (filter, update, opts) {
-      if (!interceptedSyncPendingFence && opts?.session && filter?.status === "pending" && update?.$inc?.requestGeneration === 1) {
-        interceptedSyncPendingFence = true;
-        return origJobFau(filter, update, opts).then(async (doc) => {
-          pausedAfterSyncEnqueue.resolve();
-          await resumeSyncCommit.promise;
+    const pausedAfterSyncRead = deferred();
+    const resumeSyncWrite = deferred();
+    let interceptedSyncRead = false;
+    let barrierTimer = null;
+    const origJobFindOne = Job.findOne.bind(Job);
+    const syncReadSpy = t.mock.method(Job, "findOne", function (filter, ...rest) {
+      const query = origJobFindOne(filter, ...rest);
+      if (!interceptedSyncRead && filter?.key === `detect:${raceConn._id}` && query && typeof query.exec === "function") {
+        const origExec = query.exec.bind(query);
+        query.exec = async function () {
+          const doc = await origExec();
+          if (!interceptedSyncRead && query.getOptions?.()?.session && doc?.status === "pending") {
+            interceptedSyncRead = true;
+            pausedAfterSyncRead.resolve();
+            await Promise.race([
+              resumeSyncWrite.promise,
+              new Promise((_, reject) => {
+                barrierTimer = setTimeout(() => reject(new Error("H2 sync read barrier timed out")), 10_000);
+              }),
+            ]).finally(() => {
+              if (barrierTimer) {
+                clearTimeout(barrierTimer);
+                barrierTimer = null;
+              }
+            });
+          }
           return doc;
-        });
+        };
       }
-      return origJobFau(filter, update, opts);
+      return query;
     });
 
     let syncPromise;
-    let detectRacePromise;
     try {
       syncPromise = runWorkerOnce(workerOptions({
         workerId: "sync-empty-race",
@@ -1958,27 +2234,31 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedAfterSyncEnqueue.promise;
-      detectRacePromise = runWorkerOnce(workerOptions({
+      await pausedAfterSyncRead.promise;
+
+      const detectRaceRes = await runWorkerOnce(workerOptions({
         workerId: "detect-empty-race",
         clock: () => tRace1,
         types: ["detect"],
       }));
-      await new Promise((r) => setTimeout(r, 50));
-      resumeSyncCommit.resolve();
-      const [syncRes, detectRaceRes] = await Promise.all([syncPromise, detectRacePromise]);
-      assert.equal(interceptedSyncPendingFence, true);
+      assert.equal(detectRaceRes.status, "done");
+      assert.equal(await Detection.countDocuments({ connectionId: raceConn._id }), 0);
+      assert.equal((await Job.findOne({ key: `detect:${raceConn._id}` }).lean()).status, "done");
+
+      resumeSyncWrite.resolve();
+      const syncRes = await syncPromise;
+      assert.equal(interceptedSyncRead, true);
       assert.equal(syncRes.status, "done");
-      assert.equal(detectRaceRes.processed, true);
+      assert.equal((await Connection.findById(raceConn._id).lean()).completedThrough.toISOString(), tRace2.toISOString());
+      assert.equal((await Job.findOne({ key: `detect:${raceConn._id}` }).lean()).status, "pending");
     } finally {
-      syncRaceSpy.mock.restore();
+      if (barrierTimer) clearTimeout(barrierTimer);
+      resumeSyncWrite.resolve();
+      syncReadSpy.mock.restore();
     }
 
-    for (let step = 0; step < 3; step += 1) {
-      const pending = await Job.findOne({ key: `detect:${raceConn._id}`, status: "pending" }).lean();
-      if (!pending) break;
-      await runWorkerOnce(workerOptions({ clock: () => new Date(tRace2.getTime() + (step + 1) * 1_000), types: ["detect"] }));
-    }
+    const followUpDetectRes = await runWorkerOnce(workerOptions({ clock: () => tRace2, types: ["detect"] }));
+    assert.equal(followUpDetectRes.status, "done");
     assert.equal(await Detection.countDocuments({ connectionId: raceConn._id, albumId: raceAlbumSeed.album.albumId }), 1);
 
     // Completed checkpoint with albumCursor: null still counts as existing progress when enqueueJob marks pending rerun.
@@ -2342,5 +2622,18 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(jobAfterBudget.error, "detect_transaction_retry_budget_exceeded");
     assert.equal(jobAfterBudget.consecutiveFailures, 1);
     assert.ok(jobAfterBudget.runAt.getTime() > chunkClock.getTime());
+  });
+
+  await t.test("Scenario L: AlbumMapping and Detection declare and sync batch-query indexes", async () => {
+    const hasIndex = (entries, expected) => entries.some(([keys]) => JSON.stringify(keys) === JSON.stringify(expected));
+    assert.ok(hasIndex(AlbumMapping.schema.indexes(), { status: 1, albumId: 1 }));
+    assert.ok(hasIndex(Detection.schema.indexes(), { connectionId: 1, albumId: 1 }));
+    await Promise.all([AlbumMapping.syncIndexes(), Detection.syncIndexes()]);
+    const [mappingIndexes, detectionIndexes] = await Promise.all([
+      AlbumMapping.collection.indexes(),
+      Detection.collection.indexes(),
+    ]);
+    assert.ok(mappingIndexes.some((idx) => idx.key?.status === 1 && idx.key?.albumId === 1));
+    assert.ok(detectionIndexes.some((idx) => idx.key?.connectionId === 1 && idx.key?.albumId === 1));
   });
 });

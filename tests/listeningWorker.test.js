@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { simplifiedTitle } = require("../lib/listening/discovery");
 const { identityKey, inActivationWindow, syncWindow, RETENTION_MS, OVERLAP_MS } = require("../lib/listening/worker");
+const { AlbumMapping, Detection } = require("../models/Listening");
 
 test("edition simplification is conservative and never strips distinct-work labels", () => {
   assert.equal(simplifiedTitle("Born to Die (Deluxe Version)"), "Born to Die");
@@ -36,4 +37,10 @@ test("sync windows overlap completed work but never cross connection or retentio
   const old = syncWindow({ connectedAt: new Date(now.getTime() - RETENTION_MS - 86_400_000), completedThrough: null }, now);
   assert.equal(old.from.toISOString(), new Date(now.getTime() - RETENTION_MS).toISOString());
   assert.ok(old.retentionGap);
+});
+
+test("AlbumMapping and Detection declare batch-query compound indexes", () => {
+  const hasIndex = (entries, expected) => entries.some(([keys]) => JSON.stringify(keys) === JSON.stringify(expected));
+  assert.ok(hasIndex(AlbumMapping.schema.indexes(), { status: 1, albumId: 1 }));
+  assert.ok(hasIndex(Detection.schema.indexes(), { connectionId: 1, albumId: 1 }));
 });
