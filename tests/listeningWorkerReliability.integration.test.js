@@ -2936,4 +2936,460 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.ok(mappingIndexes.some((idx) => idx.key?.status === 1 && idx.key?.albumId === 1));
     assert.ok(detectionIndexes.some((idx) => idx.key?.connectionId === 1 && idx.key?.albumId === 1));
   });
+
+  await t.test("Scenario M: workerMain Healthchecks integration covers empty-scrobble cadence, fail-closed scope, terminal detect, Nov 27 retry loop, and network outage recovery", async () => {
+    const fakeUuid = "00000000-0000-4000-8000-000000000000";
+    const fakePingUrl = `https://hc-ping.com/${fakeUuid}`;
+    const expectedDbName = mongoose.connection.name;
+    assert.ok(expectedDbName && expectedDbName.length > 0);
+
+    async function runWorkerHarness(opts) {
+      await mongoose.disconnect();
+      const signals = new EventEmitter();
+      const logs = [];
+      const sleeps = [];
+      try {
+        await workerMain({
+          signals,
+          schedulers: [],
+          freshnessIntervalMs: 5 * MINUTE,
+          log: (line) => logs.push(line),
+          ...opts,
+          sleep: async (ms) => {
+            sleeps.push(ms);
+            if (opts.onSleep) {
+              await opts.onSleep({ sleeps, stop: () => signals.emit("SIGTERM") });
+            } else {
+              signals.emit("SIGTERM");
+            }
+          },
+        });
+      } finally {
+        if (mongoose.connection.readyState !== 1) {
+          await mongoose.connect(replSetUriWithDb);
+        }
+      }
+      return { logs, sleeps };
+    }
+
+    // 1) Healthy empty-scrobble sync across two 5-minute ticks without cursor advance on tick 2.
+    await reset();
+    const baseMs = Date.now();
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(baseMs - DAY),
+      windows: [{ start: new Date(baseMs - DAY), end: null }],
+      lastSuccessfulSync: new Date(baseMs - MINUTE),
+      completedThrough: new Date(baseMs - MINUTE),
+      nextSyncAt: new Date(baseMs - 10_000),
+    });
+    await enqueueJob("sync", `sync:${conn._id}`, { connectionId: String(conn._id), connectionRevision: 1 }, { runAt: new Date(baseMs - 10_000) });
+
+    let simClockMs = baseMs;
+    const healthyPings = [];
+    const run1 = await runWorkerHarness({
+      clock: () => simClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: (args) => runWorkerOnce({ ...args, provider: emptyProvider(), ownerExists: async () => true }),
+      fetch: async (url, init) => {
+        healthyPings.push({ at: simClockMs, url, method: init.method, redirect: init.redirect, hasBody: "body" in init });
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        if (sleeps.length === 1) {
+          // Tick 2 sits 5m later without advancing completedThrough again; still <= 1800s budget.
+          simClockMs = baseMs + 5 * MINUTE;
+        } else {
+          stop();
+        }
+      },
+    });
+    assert.equal(healthyPings.length, 2);
+    for (const ping of healthyPings) {
+      assert.equal(ping.url, fakePingUrl);
+      assert.equal(ping.method, "POST");
+      assert.equal(ping.redirect, "error");
+      assert.equal(ping.hasBody, false);
+    }
+    const connAfterEmptySync = await Connection.findById(conn._id).lean();
+    assert.ok(connAfterEmptySync.completedThrough.getTime() >= baseMs - 1000);
+    assert.equal(run1.logs.join("\n").includes(fakeUuid), false);
+
+    // 2) Fail-closed scope matrix: wrong DB, missing flag, and deliberate pause.
+    let scopePings = 0;
+    const wrongDbRun = await runWorkerHarness({
+      clock: () => Date.now(),
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: "wrong_expected_db",
+      },
+      runWorkerOnce: async () => ({ processed: false }),
+      fetch: async () => { scopePings += 1; return { ok: true, status: 200 }; },
+    });
+    assert.equal(scopePings, 0);
+    const wrongDbLogs = wrongDbRun.logs.join("\n");
+    assert.ok(wrongDbLogs.includes("unexpected_database_name"));
+    assert.equal(wrongDbLogs.includes("wrong_expected_db"), false);
+    assert.equal(wrongDbLogs.includes(expectedDbName), false);
+    assert.equal(wrongDbLogs.includes(fakeUuid), false);
+
+    const missingFlagRun = await runWorkerHarness({
+      clock: () => Date.now(),
+      env: {
+        ...FULL_ENV,
+        LISTENING_DETECTION_ENABLED: "false",
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: async () => ({ processed: false }),
+      fetch: async () => { scopePings += 1; return { ok: true, status: 200 }; },
+    });
+    assert.equal(scopePings, 0);
+    assert.ok(missingFlagRun.logs.join("\n").includes("missing_required_flags"));
+
+    await Connection.updateOne({ _id: conn._id }, { $set: { state: "paused" } });
+    const pausedRun = await runWorkerHarness({
+      clock: () => Date.now(),
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: async () => ({ processed: false }),
+      fetch: async () => { scopePings += 1; return { ok: true, status: 200 }; },
+    });
+    assert.equal(scopePings, 0);
+    const pausedLog = pausedRun.logs.find((l) => l.includes("Listening worker freshness alert:"));
+    assert.ok(pausedLog);
+    const parsedPausedAlert = JSON.parse(pausedLog.slice("Listening worker freshness alert: ".length));
+    assert.equal(parsedPausedAlert.pausedConnections, 1);
+    assert.ok(parsedPausedAlert.alertReasons.includes("no_active_pilot_connections_paused"));
+
+    // 3) Terminal detect failure (both done+terminalError AND sync-reopened pending cooldown) withholds ping while sync stays fresh, then recovers.
+    await reset();
+    const detectStartMs = Date.now();
+    const connDetect = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(detectStartMs - DAY),
+      windows: [{ start: new Date(detectStartMs - DAY), end: null }],
+      lastSuccessfulSync: new Date(detectStartMs - MINUTE),
+      completedThrough: new Date(detectStartMs - MINUTE),
+      nextSyncAt: new Date(detectStartMs + 5 * MINUTE),
+    });
+    await Job.create({
+      key: `detect:${connDetect._id}`,
+      type: "detect",
+      payload: { connectionId: String(connDetect._id) },
+      status: "done",
+      terminalError: true,
+      error: "detection_event_limit",
+      consecutiveFailures: 1,
+      attempts: 1,
+      runAt: new Date(detectStartMs + 30 * MINUTE),
+    });
+
+    let detectClockMs = detectStartMs;
+    const detectPings = [];
+    const terminalDetectRun = await runWorkerHarness({
+      clock: () => detectClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: (args) => runWorkerOnce({ ...args, provider: emptyProvider(), ownerExists: async () => true }),
+      fetch: async () => {
+        detectPings.push(detectClockMs);
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        if (sleeps.length === 1) {
+          // Next pass runs a fresh sync which completes AND reopens detect into pending cooldown with error='detection_event_limit'.
+          await enqueueJob("sync", `sync:${connDetect._id}`, { connectionId: String(connDetect._id), connectionRevision: 1 }, { reopenDone: true, runAt: new Date(Date.now() - 1_000) });
+          detectClockMs = detectStartMs + 5 * MINUTE;
+        } else if (sleeps.length === 2) {
+          // Verify reopened pending state stays flagged at next 5m check before we clear cooldown for recovery.
+          detectClockMs = detectStartMs + 10 * MINUTE;
+        } else if (sleeps.length === 3) {
+          const reopened = await Job.findOne({ key: `detect:${connDetect._id}` }).lean();
+          assert.equal(reopened.status, "pending");
+          assert.equal(reopened.error, "detection_event_limit");
+          await Job.updateOne({ key: `detect:${connDetect._id}` }, { $set: { runAt: new Date(Date.now() - 1_000) } });
+          detectClockMs = detectStartMs + 15 * MINUTE;
+        } else if (sleeps.length === 4) {
+          // Give detect pass a turn to finish cleanly, then hit final due tick.
+          detectClockMs = detectStartMs + 20 * MINUTE;
+        } else {
+          stop();
+        }
+      },
+    });
+    assert.deepEqual(detectPings, [detectStartMs + 20 * MINUTE]);
+    const terminalAlerts = terminalDetectRun.logs
+      .filter((l) => l.startsWith("Listening worker freshness alert: "))
+      .map((l) => JSON.parse(l.slice("Listening worker freshness alert: ".length)));
+    assert.ok(terminalAlerts.length >= 2);
+    for (const alert of terminalAlerts) {
+      assert.equal(alert.ingestionHealthy, true);
+      assert.equal(alert.detectionHealthy, false);
+      assert.equal(alert.healthy, false);
+      assert.ok(alert.alertReasons.includes("terminal_detection_failures"));
+    }
+
+    // 4) Nov 27 retry-only failure loop + temporary Healthchecks network outage + recovery.
+    await reset();
+    const retryStartMs = Date.now();
+    const connRetry = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(retryStartMs - DAY),
+      windows: [{ start: new Date(retryStartMs - DAY), end: null }],
+      lastSuccessfulSync: new Date(retryStartMs - MINUTE),
+      completedThrough: new Date(retryStartMs - MINUTE),
+      nextSyncAt: new Date(retryStartMs + 5 * MINUTE),
+    });
+    await enqueueJob("detect", `detect:${connRetry._id}`, { connectionId: String(connRetry._id) }, { runAt: new Date(retryStartMs - 1_000) });
+
+    let retryClockMs = retryStartMs;
+    let injectJobFailure = true;
+    let injectFetchFailure = false;
+    let failedPass = -1;
+    let passCount = 0;
+    const retryPings = [];
+    const retryRun = await runWorkerHarness({
+      clock: () => retryClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: async (args) => {
+        if (injectJobFailure) {
+          if (failedPass === passCount) return { processed: false };
+          failedPass = passCount;
+          const job = await Job.findOne({ key: `detect:${connRetry._id}` }).lean();
+          return {
+            processed: true,
+            type: "detect",
+            key: job.key,
+            jobId: jobIdHash(job.key),
+            attempt: 1,
+            workerId: args.workerId,
+            stage: "reconcile",
+            status: "error",
+            error: "job_lease_lost",
+          };
+        }
+        return runWorkerOnce({ ...args, provider: emptyProvider(), ownerExists: async () => true });
+      },
+      fetch: async () => {
+        if (injectFetchFailure) {
+          const err = new Error(`connect ECONNRESET ${fakePingUrl}`);
+          err.cause = { code: "ECONNRESET" };
+          throw err;
+        }
+        retryPings.push(retryClockMs);
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        passCount += 1;
+        if (sleeps.length <= 2) {
+          retryClockMs += MINUTE; // Keep retrying same failing job before 5m mark.
+        } else if (sleeps.length === 3) {
+          retryClockMs = retryStartMs + 5 * MINUTE; // Hits 5m check while sameJobConsecutiveErrors >= 3 -> suppressed.
+        } else if (sleeps.length === 4) {
+          injectJobFailure = false; // Allow job to complete cleanly at +6m (before +10m tick).
+          retryClockMs = retryStartMs + 6 * MINUTE;
+        } else if (sleeps.length === 5) {
+          injectFetchFailure = true; // Simulate transient Healthchecks network outage on +10m tick.
+          retryClockMs = retryStartMs + 10 * MINUTE;
+        } else if (sleeps.length === 6) {
+          injectFetchFailure = false;
+          retryClockMs = retryStartMs + 15 * MINUTE;
+        } else {
+          stop();
+        }
+      },
+    });
+    assert.deepEqual(retryPings, [retryStartMs, retryStartMs + 15 * MINUTE]);
+    assert.equal(retryRun.sleeps.every((ms) => ms === 250 || ms === 5_000), true, "healthcheck outage must never trigger pass failure backoff");
+    const retryJoined = retryRun.logs.join("\n");
+    assert.ok(retryJoined.includes('"repeated_same_job_errors"'));
+    assert.ok(retryJoined.includes("Listening worker healthcheck ping failed: ECONNRESET"));
+    assert.equal(retryJoined.includes(fakeUuid), false);
+  });
+
+  await t.test("Scenario N: spawned listeningWorker.js and listeningMetrics.js verify disabled default, invalid URL rejection, fail-closed DB mismatch, and terminal detect exit code 2", async () => {
+    const workerScript = path.join(ROOT, "scripts", "listeningWorker.js");
+    const metricsScript = path.join(ROOT, "scripts", "listeningMetrics.js");
+    const expectedDbName = mongoose.connection.name;
+    const fakeUuid = "00000000-0000-4000-8000-000000000000";
+
+    async function spawnWorkerUntil({ extraEnv = {}, ready }) {
+      const child = spawn(process.execPath, [workerScript], {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          MONGO_URI: replSetUriWithDb,
+          ...FULL_ENV,
+          LASTFM_DISCOVERY_ENABLED: "false",
+          LASTFM_DEEP_SWEEP_ENABLED: "false",
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      const exitPromise = new Promise((resolve) => {
+        child.on("close", (code, signal) => resolve({ code, signal }));
+      });
+      try {
+        const deadline = Date.now() + 15_000;
+        let matched = false;
+        while (Date.now() < deadline) {
+          if (await ready({ stdout, stderr })) {
+            matched = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.equal(matched, true, `spawned worker did not satisfy condition within 15s; stderr=${stderr}`);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGTERM");
+        }
+      }
+      const exit = await Promise.race([
+        exitPromise,
+        new Promise((_, reject) => setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { /* ignore */ }
+          reject(new Error("spawned worker did not exit after SIGTERM"));
+        }, 5_000)),
+      ]);
+      if (process.platform === "win32") {
+        assert.ok((exit.code === 0 && exit.signal === null) || exit.signal === "SIGTERM", `unexpected exit: ${JSON.stringify(exit)}`);
+      } else {
+        assert.equal(exit.code, 0);
+        assert.equal(exit.signal, null);
+      }
+      return { stdout, stderr };
+    }
+
+    // 1) Disabled by default + processes due detect job cleanly.
+    await reset();
+    const now = new Date();
+    const conn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(now.getTime() - DAY),
+      windows: [{ start: new Date(now.getTime() - DAY), end: null }],
+      lastSuccessfulSync: new Date(now.getTime() - MINUTE),
+      completedThrough: new Date(now.getTime() - MINUTE),
+      nextSyncAt: new Date(now.getTime() + 10 * MINUTE),
+    });
+    await enqueueJob("detect", `detect:${conn._id}`, { connectionId: String(conn._id) }, { runAt: new Date(now.getTime() - 5_000) });
+
+    const disabledOut = await spawnWorkerUntil({
+      extraEnv: { LASTFM_SYNC_ENABLED: "false", HEALTHCHECKS_PING_URL: "" },
+      ready: async () => (await Job.findOne({ key: `detect:${conn._id}` }).lean())?.status === "done",
+    });
+    assert.equal(disabledOut.stderr.includes("healthcheck"), false);
+
+    // 2) Invalid URL fails closed without leaking secret URL/token and still runs worker jobs.
+    const invalidToken = "top-secret-invalid-ping-token";
+    await enqueueJob("detect", `detect:${conn._id}`, { connectionId: String(conn._id) }, { reopenDone: true, runAt: new Date(Date.now() - 5_000) });
+    const invalidOut = await spawnWorkerUntil({
+      extraEnv: {
+        LASTFM_SYNC_ENABLED: "false",
+        HEALTHCHECKS_PING_URL: `http://evil.example/${invalidToken}`,
+      },
+      ready: async ({ stderr }) => stderr.includes("HEALTHCHECKS_PING_URL_INVALID")
+        && (await Job.findOne({ key: `detect:${conn._id}` }).lean())?.status === "done",
+    });
+    assert.ok(invalidOut.stderr.includes("Listening worker healthcheck disabled: HEALTHCHECKS_PING_URL_INVALID"));
+    assert.equal(invalidOut.stderr.includes(invalidToken), false);
+    assert.equal(invalidOut.stderr.includes("evil.example"), false);
+
+    // 3) Valid fake Healthchecks URL with wrong expected DB fails closed before any HTTP request and never leaks secrets.
+    const mismatchOut = await spawnWorkerUntil({
+      extraEnv: {
+        LASTFM_SYNC_ENABLED: "false",
+        HEALTHCHECKS_PING_URL: `https://hc-ping.com/${fakeUuid}`,
+        HEALTHCHECKS_EXPECTED_DB_NAME: "wrong_expected_db",
+      },
+      ready: ({ stderr }) => stderr.includes("unexpected_database_name"),
+    });
+    assert.ok(mismatchOut.stderr.includes("Listening worker freshness alert:"));
+    assert.equal(mismatchOut.stderr.includes(fakeUuid), false);
+    assert.equal(mismatchOut.stderr.includes("wrong_expected_db"), false);
+    assert.equal(mismatchOut.stderr.includes(expectedDbName), false);
+
+    // 4) listeningMetrics --check-freshness detects terminal detect failure even while sync stays fresh and exits with code 2.
+    await Job.updateOne(
+      { key: `detect:${conn._id}` },
+      { $set: { status: "done", terminalError: true, error: "detection_event_limit", consecutiveFailures: 1 } },
+    );
+    await Connection.updateOne(
+      { _id: conn._id },
+      { $set: { lastSuccessfulSync: new Date(), completedThrough: new Date() } },
+    );
+    const metricsRes = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [metricsScript, "--environment", "prod", "--check-freshness"], {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          MONGO_URI: replSetUriWithDb,
+          ...FULL_ENV,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+      child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+      const timer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        reject(new Error("listeningMetrics child timed out"));
+      }, 15_000);
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stdout, stderr });
+      });
+    });
+    assert.equal(metricsRes.code, 2, `expected exit code 2, got ${JSON.stringify(metricsRes)}`);
+    const parsedMetrics = JSON.parse(metricsRes.stdout);
+    assert.equal(parsedMetrics.environment, "prod");
+    assert.equal(parsedMetrics.syncFreshness.healthy, false);
+    assert.equal(parsedMetrics.syncFreshness.ingestionHealthy, true);
+    assert.equal(parsedMetrics.syncFreshness.detectionHealthy, false);
+    assert.equal(parsedMetrics.syncFreshness.jobs.terminalDetectionFailures, 1);
+    assert.ok(parsedMetrics.syncFreshness.alertReasons.includes("terminal_detection_failures"));
+  });
 });

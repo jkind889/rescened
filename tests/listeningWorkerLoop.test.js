@@ -14,6 +14,8 @@ function harness({
   workerId,
   freshnessIntervalMs,
   checkFreshness,
+  fetch,
+  healthchecksTimeoutMs,
   signals = new EventEmitter(),
 }) {
   const sleeps = [];
@@ -32,6 +34,8 @@ function harness({
     workerId,
     freshnessIntervalMs,
     checkFreshness,
+    fetch,
+    healthchecksTimeoutMs,
     sleep: async (ms) => {
       sleeps.push(ms);
       step({ sleeps, stop: () => signals.emit("SIGTERM") });
@@ -643,4 +647,284 @@ test("SIGTERM during lease reclamation or tier acquisition prevents claiming a j
     tierFindSpy.mock.restore();
     tierAcquireSpy.mock.restore();
   }
+});
+
+test("healthcheck stays disabled when unset and fails closed without leaking invalid URLs", async () => {
+  const fakeUuid = "00000000-0000-4000-8000-000000000000";
+  const secretToken = "top-secret-ping-token-value";
+  let fetchCalls = 0;
+
+  const disabled = harness({
+    schedulers: [],
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    fetch: async () => {
+      fetchCalls += 1;
+      return { ok: true, status: 200 };
+    },
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ stop }) => stop(),
+  });
+  await disabled.run;
+  assert.equal(fetchCalls, 0);
+  assert.equal(disabled.logs.length, 0);
+
+  const invalid = harness({
+    env: {
+      MONGO_URI: "mongodb://127.0.0.1:1/unused",
+      HEALTHCHECKS_PING_URL: `http://hc-ping.com/${secretToken}`,
+    },
+    schedulers: [],
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    fetch: async () => {
+      fetchCalls += 1;
+      return { ok: true, status: 200 };
+    },
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ stop }) => stop(),
+  });
+  await invalid.run;
+  assert.equal(fetchCalls, 0);
+  assert.ok(invalid.logs.some((line) => line.includes("Listening worker healthcheck disabled: HEALTHCHECKS_PING_URL_INVALID")));
+  assert.equal(invalid.logs.join("\n").includes(secretToken), false);
+  assert.equal(invalid.logs.join("\n").includes(fakeUuid), false);
+});
+
+test("healthcheck pings empty-body POST only on due 5-min ticks when healthy and verified", async () => {
+  const fakePingUrl = "https://hc-ping.com/00000000-0000-4000-8000-000000000000";
+  let now = 0;
+  const pings = [];
+  const freshnessCalls = [];
+
+  const { run, logs } = harness({
+    clock: () => now,
+    env: {
+      MONGO_URI: "mongodb://127.0.0.1:1/unused",
+      HEALTHCHECKS_PING_URL: fakePingUrl,
+    },
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async (at, opts) => {
+      freshnessCalls.push({ at: at.getTime(), requireScope: opts?.requireScope });
+      return { status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    fetch: async (url, init) => {
+      pings.push({ now, url, method: init.method, hasBody: "body" in init });
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
+    },
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ sleeps, stop }) => {
+      if (sleeps.length === 1) now = 4 * 60_000;
+      else if (sleeps.length === 2) now = 5 * 60_000;
+      else if (sleeps.length === 3) now = 10 * 60_000;
+      else stop();
+    },
+  });
+  await run;
+
+  assert.deepEqual(freshnessCalls, [
+    { at: 0, requireScope: true },
+    { at: 5 * 60_000, requireScope: true },
+    { at: 10 * 60_000, requireScope: true },
+  ]);
+  assert.equal(pings.length, 3);
+  assert.deepEqual(pings.map((p) => p.now), [0, 5 * 60_000, 10 * 60_000]);
+  for (const ping of pings) {
+    assert.equal(ping.method, "POST");
+    assert.equal(ping.hasBody, false);
+  }
+  assert.equal(logs.join("\n").includes("00000000-0000-4000-8000-000000000000"), false);
+});
+
+test("healthcheck suppresses Nov 27 retry-only failure loop across idle sleeps and resumes after forward progress", async () => {
+  const fakePingUrl = "https://hc-ping.com/00000000-0000-4000-8000-000000000000";
+  let now = 0;
+  let stepIndex = 0;
+  const pings = [];
+
+  const { run, logs } = harness({
+    clock: () => now,
+    env: {
+      MONGO_URI: "mongodb://127.0.0.1:1/unused",
+      HEALTHCHECKS_PING_URL: fakePingUrl,
+    },
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    fetch: async () => {
+      pings.push(now);
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
+    },
+    runWorkerOnce: async () => {
+      stepIndex += 1;
+      // Same job repeatedly fails / loses lease (passes 1..3), interspersed with idle passes; then step 7 makes checkpoint progress.
+      if (stepIndex === 1 || stepIndex === 3 || stepIndex === 5) {
+        return { processed: true, status: "error", type: "detect", jobId: "aaaaaaaaaaaaaaaa", error: "job_lease_lost" };
+      }
+      if (stepIndex === 7) {
+        return { processed: true, status: "pending", type: "detect", jobId: "aaaaaaaaaaaaaaaa" };
+      }
+      return { processed: false };
+    },
+    step: ({ sleeps, stop }) => {
+      if (sleeps.length === 1) now = 60_000;
+      else if (sleeps.length === 2) now = 120_000;
+      else if (sleeps.length === 3) now = 5 * 60_000; // 3 same-job errors -> suppressed at 5m
+      else if (sleeps.length === 4) now = 10 * 60_000; // step 7 succeeds, then end-of-pass or next tick recovers
+      else if (sleeps.length === 5) now = 15 * 60_000;
+      else stop();
+    },
+  });
+  await run;
+
+  assert.deepEqual(pings, [0, 600_000, 900_000]);
+  assert.ok(logs.some((line) => line.includes('"repeated_same_job_errors"')));
+});
+
+test("healthcheck tolerates a single transient job error and isolates network outages without disrupting worker loop", async () => {
+  const fakeUuid = "00000000-0000-4000-8000-000000000000";
+  const fakePingUrl = `https://hc-ping.com/${fakeUuid}`;
+  let now = 0;
+  let jobCalls = 0;
+  let pingAttempt = 0;
+  const successfulPings = [];
+
+  const { run, sleeps, logs } = harness({
+    clock: () => now,
+    env: {
+      MONGO_URI: "mongodb://127.0.0.1:1/unused",
+      HEALTHCHECKS_PING_URL: fakePingUrl,
+    },
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    fetch: async () => {
+      pingAttempt += 1;
+      if (pingAttempt === 1) {
+        const err = new Error(`connect ECONNRESET ${fakePingUrl}`);
+        err.cause = { code: "ECONNRESET" };
+        throw err;
+      }
+      if (pingAttempt === 2) {
+        return { ok: false, status: 502, body: { cancel: async () => {} } };
+      }
+      successfulPings.push(now);
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
+    },
+    runWorkerOnce: async () => {
+      jobCalls += 1;
+      if (jobCalls === 1) {
+        return { processed: true, status: "error", type: "sync", jobId: "bbbbbbbbbbbbbbbb", error: "lastfm_timeout" };
+      }
+      if (jobCalls === 2) {
+        return { processed: true, status: "done", type: "sync", jobId: "bbbbbbbbbbbbbbbb" };
+      }
+      return { processed: false };
+    },
+    step: ({ sleeps: seen, stop }) => {
+      if (seen.length === 1) now = 5 * 60_000;
+      else if (seen.length === 2) now = 10 * 60_000;
+      else stop();
+    },
+  });
+  await run;
+
+  // Worker keeps normal busy/idle delays even while Healthchecks fetch failed at t=0 and t=5m.
+  assert.deepEqual(sleeps, [250, 5_000, 5_000]);
+  assert.deepEqual(successfulPings, [10 * 60_000]);
+  assert.ok(logs.some((line) => line.includes("Listening worker healthcheck ping failed: ECONNRESET")));
+  assert.ok(logs.some((line) => line.includes("Listening worker healthcheck ping failed: HEALTHCHECKS_PING_HTTP_ERROR")));
+  assert.equal(logs.join("\n").includes(fakeUuid), false);
+});
+
+test("hard hang inside worker pass sends zero pings, and unverified scope or scheduler failures withhold pings until recovery", async () => {
+  const fakePingUrl = "https://hc-ping.com/00000000-0000-4000-8000-000000000000";
+
+  // 1) Hard hang: worker never completes pass -> only initial before-job check, zero background timer pings.
+  let hangNow = 0;
+  let hangPings = 0;
+  const hangSignals = new EventEmitter();
+  const hang = harness({
+    signals: hangSignals,
+    clock: () => hangNow,
+    env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", HEALTHCHECKS_PING_URL: fakePingUrl },
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async () => ({ status: "alert", healthy: false, scopeValid: true, alertReasons: ["stale_completed_through"] }),
+    fetch: async () => {
+      hangPings += 1;
+      return { ok: true, status: 200 };
+    },
+    runWorkerOnce: async () => {
+      hangNow += 30 * 60_000;
+      hangSignals.emit("SIGTERM");
+      return { processed: false };
+    },
+    step: () => assert.fail("should exit immediately after hang test"),
+  });
+  await hang.run;
+  assert.equal(hangPings, 0);
+
+  // 2) Unverified scope fails closed; persistent scheduler failure (>= 2) withholds ping until recovered.
+  let now = 0;
+  let tick = 0;
+  let schedulerShouldFail = true;
+  const recoveredPings = [];
+  const scoped = harness({
+    clock: () => now,
+    env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", HEALTHCHECKS_PING_URL: fakePingUrl },
+    schedulers: [async () => {
+      if (schedulerShouldFail) throw Object.assign(new Error("db error"), { code: "ECONNRESET" });
+    }],
+    freshnessIntervalMs: 5 * 60_000,
+    checkFreshness: async () => {
+      tick += 1;
+      if (tick === 1) return { status: "ok", healthy: true, scopeValid: false, alertReasons: [] };
+      return { status: "ok", healthy: true, scopeValid: true, alertReasons: [] };
+    },
+    fetch: async () => {
+      recoveredPings.push(now);
+      return { ok: true, status: 200, body: { cancel: async () => {} } };
+    },
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ sleeps, stop }) => {
+      if (sleeps.length === 1) {
+        now = 5 * 60_000; // tick 2: scheduler failure #2 -> withheld
+      } else if (sleeps.length === 2) {
+        schedulerShouldFail = false;
+        now = 10 * 60_000; // scheduler recovers, then end-of-pass / next pass pings
+      } else if (sleeps.length === 3) {
+        now = 15 * 60_000;
+      } else {
+        stop();
+      }
+    },
+  });
+  await scoped.run;
+  assert.equal(scoped.logs.some((l) => l.includes("scope_not_verified")), true);
+  assert.equal(scoped.logs.some((l) => l.includes('"scheduler_failures"')), true);
+  assert.deepEqual(recoveredPings, [10 * 60_000, 15 * 60_000]);
+
+  // 3) SIGTERM during an in-flight slow Healthchecks HTTP request aborts it cleanly without waiting for timeout.
+  const abortSignals = new EventEmitter();
+  let fetchAbortedOnShutdown = false;
+  const abortRun = harness({
+    signals: abortSignals,
+    env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", HEALTHCHECKS_PING_URL: fakePingUrl },
+    schedulers: [],
+    freshnessIntervalMs: 5 * 60_000,
+    healthchecksTimeoutMs: 10_000,
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, alertReasons: [] }),
+    fetch: (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => {
+        fetchAbortedOnShutdown = true;
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      }, { once: true });
+      abortSignals.emit("SIGTERM");
+    }),
+    runWorkerOnce: async () => ({ processed: false }),
+    step: () => assert.fail("should exit immediately after SIGTERM"),
+  });
+  await abortRun.run;
+  assert.equal(fetchAbortedOnShutdown, true);
+  assert.equal(abortRun.isDisconnected(), true);
 });

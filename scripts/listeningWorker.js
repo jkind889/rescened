@@ -2,6 +2,7 @@
 const mongoose = require("mongoose");
 const ListeningModels = require("../models/Listening");
 const { collectSyncFreshness } = require("../lib/listening/freshness");
+const { pingHealthchecks, validateHealthchecksPingUrl } = require("../lib/listening/healthchecks");
 const { defaultWorkerId, sanitizeErrorCode, sanitizeWorkerId } = require("../lib/listening/jobs");
 const { runWorkerOnce, scheduleCatalogRediscoveryJobs, scheduleDueDetectionJobs, scheduleDueSweepJobs, scheduleDueSyncJobs, scheduleStaleMappingJobs } = require("../lib/listening/worker");
 
@@ -14,6 +15,9 @@ const FRESHNESS_CHECK_INTERVAL_MS = 5 * 60_000;
 const FAILURE_BACKOFF_MS = 5_000;
 const MAX_FAILURE_BACKOFF_MS = 5 * 60_000;
 const JOBS_PER_PASS = 100;
+const MAX_SAME_JOB_CONSECUTIVE_ERRORS = 3;
+const MAX_CONSECUTIVE_JOB_ERRORS = 5;
+const MAX_SCHEDULER_FAILURES_FOR_HEALTHCHECK = 2;
 
 const ALLOWED_DIAGNOSTIC_TYPES = new Set(["sync", "sweep", "detect", "discovery", "reprocess", "cleanup"]);
 const ALLOWED_DIAGNOSTIC_STAGES = new Set(["acquire", "reclaim", "fetch", "persist", "discover", "reconcile", "publish", "checkpoint", "finalize", "job"]);
@@ -60,17 +64,29 @@ async function main(options = {}) {
   const signals = options.signals || process;
   const workerId = sanitizeWorkerId(options.workerId || defaultWorkerId(env));
   const freshnessIntervalMs = Number.isFinite(options.freshnessIntervalMs) ? options.freshnessIntervalMs : FRESHNESS_CHECK_INTERVAL_MS;
-  const checkFreshness = options.checkFreshness || (async (nowDate) => (mongoose.connection.readyState === 1 ? collectSyncFreshness(nowDate, { env }) : null));
+  const healthcheckConfig = validateHealthchecksPingUrl(env.HEALTHCHECKS_PING_URL);
+  const fetchImpl = options.fetch || globalThis.fetch;
+  const healthchecksTimeoutMs = options.healthchecksTimeoutMs;
+  const checkFreshness = options.checkFreshness || (async (nowDate, checkOpts = {}) => (
+    mongoose.connection.readyState === 1
+      ? collectSyncFreshness(nowDate, { env, requireScope: Boolean(checkOpts.requireScope) })
+      : null
+  ));
 
   const uri = env.MONGO_URI;
   if (!uri) throw Object.assign(new Error("MONGO_URI is required"), { code: "MONGO_URI_REQUIRED" });
   await connect(uri);
   await initialize();
+  if (healthcheckConfig.enabled && !healthcheckConfig.valid) {
+    log(`Listening worker healthcheck disabled: ${healthcheckConfig.errorCode}`);
+  }
 
   let stopping = false;
   let wake = null;
+  const stopController = new AbortController();
   const stop = () => {
     stopping = true;
+    stopController.abort();
     wake?.();
   };
   // Sleeps are cut short by a stop signal so a long backoff never delays shutdown.
@@ -84,6 +100,24 @@ async function main(options = {}) {
   const schedulerStates = schedulers.map(() => ({ nextRunAt: -Infinity, failures: 0 }));
   let lastFreshnessCheckAt = -Infinity;
   let consecutiveFailures = 0;
+  let consecutiveJobErrors = 0;
+  let sameJobConsecutiveErrors = 0;
+  let lastErrorJobKey = "";
+
+  function loopHealthReasons() {
+    const reasons = [];
+    if (consecutiveFailures > 0) reasons.push("worker_pass_backoff");
+    if (schedulerStates.some((state) => state.failures >= MAX_SCHEDULER_FAILURES_FOR_HEALTHCHECK)) {
+      reasons.push("scheduler_failures");
+    }
+    if (sameJobConsecutiveErrors >= MAX_SAME_JOB_CONSECUTIVE_ERRORS) {
+      reasons.push("repeated_same_job_errors");
+    }
+    if (consecutiveJobErrors >= MAX_CONSECUTIVE_JOB_ERRORS) {
+      reasons.push("repeated_job_errors");
+    }
+    return reasons;
+  }
 
   async function runDueSchedulers() {
     for (let i = 0; i < schedulers.length && !stopping; i += 1) {
@@ -106,9 +140,32 @@ async function main(options = {}) {
     if (stopping || !(freshnessIntervalMs > 0) || clock() - lastFreshnessCheckAt < freshnessIntervalMs) return;
     lastFreshnessCheckAt = clock();
     try {
-      const freshness = await checkFreshness(new Date(clock()));
+      const freshness = await checkFreshness(new Date(clock()), { requireScope: healthcheckConfig.valid });
       if (freshness && freshness.healthy === false) {
         log(`Listening worker freshness alert: ${JSON.stringify(freshness)}`);
+      }
+      if (!healthcheckConfig.valid || stopping) return;
+      if (!freshness) {
+        log("Listening worker healthcheck suppressed: database_not_connected");
+        return;
+      }
+      if (freshness.healthy !== true) return;
+      if (freshness.scopeValid !== true) {
+        log("Listening worker healthcheck suppressed: scope_not_verified");
+        return;
+      }
+      const loopReasons = loopHealthReasons();
+      if (loopReasons.length > 0) {
+        log(`Listening worker healthcheck suppressed: ${JSON.stringify({ reasons: loopReasons })}`);
+        return;
+      }
+      const ping = await pingHealthchecks(healthcheckConfig.url, {
+        fetchImpl,
+        timeoutMs: healthchecksTimeoutMs,
+        signal: stopController.signal,
+      });
+      if (!ping.ok && !ping.aborted && !stopping) {
+        log(`Listening worker healthcheck ping failed: ${sanitizeErrorCode(ping.errorCode, "HEALTHCHECKS_PING_FAILED")}`);
       }
     } catch (error) {
       log(`Listening worker freshness check failed: ${errorCode(error, "LISTENING_FRESHNESS_FAILED")}`);
@@ -135,6 +192,17 @@ async function main(options = {}) {
             diagnostics: (event) => logDiagnostic(event, log),
           });
           if (result.status === "error") {
+            const errKey = (typeof result.jobId === "string" && result.jobId)
+              || (typeof result.key === "string" && result.key)
+              || (typeof result.type === "string" && result.type)
+              || "unknown";
+            consecutiveJobErrors += 1;
+            if (errKey === lastErrorJobKey) {
+              sameJobConsecutiveErrors += 1;
+            } else {
+              lastErrorJobKey = errKey;
+              sameJobConsecutiveErrors = 1;
+            }
             const failureMeta = {
               type: typeof result.type === "string" && ALLOWED_DIAGNOSTIC_TYPES.has(result.type) ? result.type : undefined,
               jobId: typeof result.jobId === "string" && SAFE_JOB_ID.test(result.jobId) ? result.jobId : undefined,
@@ -145,6 +213,10 @@ async function main(options = {}) {
               ...(result.cause ? { causeCode: sanitizeErrorCode(result.cause) } : {}),
             };
             log(`Listening worker job failed: ${failureMeta.errorCode} ${JSON.stringify(failureMeta)}`);
+          } else if (result.processed) {
+            consecutiveJobErrors = 0;
+            sameJobConsecutiveErrors = 0;
+            lastErrorJobKey = "";
           }
           if (!result.processed) break;
         }
@@ -173,4 +245,15 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, failureDelay, logDiagnostic, FAILURE_BACKOFF_MS, MAX_FAILURE_BACKOFF_MS, SCHEDULE_INTERVAL_MS, FRESHNESS_CHECK_INTERVAL_MS };
+module.exports = {
+  main,
+  failureDelay,
+  logDiagnostic,
+  FAILURE_BACKOFF_MS,
+  MAX_FAILURE_BACKOFF_MS,
+  SCHEDULE_INTERVAL_MS,
+  FRESHNESS_CHECK_INTERVAL_MS,
+  MAX_SAME_JOB_CONSECUTIVE_ERRORS,
+  MAX_CONSECUTIVE_JOB_ERRORS,
+  MAX_SCHEDULER_FAILURES_FOR_HEALTHCHECK,
+};

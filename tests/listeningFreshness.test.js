@@ -444,13 +444,13 @@ test("collectSyncFreshness scopes connection-owned jobs to eligible pilot owners
   const activeConn = { _id: "656f00000000000000000001", state: "active", connectedAt: freshAt, windows: [], lastSuccessfulSync: freshAt, completedThrough: freshAt };
   const pausedConn = { _id: "656f00000000000000000002", state: "paused", connectedAt: freshAt, windows: [], lastSuccessfulSync: freshAt, completedThrough: freshAt };
   let capturedConnFilter = null;
-  let capturedJobFilter = null;
+  const capturedJobFilters = [];
   t.mock.method(Connection, "find", (filter) => {
     capturedConnFilter = filter;
     return { select: () => ({ lean: async () => [activeConn, pausedConn] }) };
   });
   t.mock.method(Job, "find", (filter) => {
-    capturedJobFilter = filter;
+    capturedJobFilters.push(filter);
     return { select: () => ({ lean: async () => [] }) };
   });
 
@@ -465,8 +465,10 @@ test("collectSyncFreshness scopes connection-owned jobs to eligible pilot owners
   });
   assert.equal(scoped.healthy, true);
   assert.equal(scoped.activeConnections, 1);
+  assert.equal(scoped.pausedConnections, 1);
   assert.deepEqual(capturedConnFilter, { state: { $in: ["active", "paused"] }, userId: { $in: ["current-pilot"] } });
-  assert.deepEqual(capturedJobFilter, {
+  assert.equal(capturedJobFilters.length, 2);
+  assert.deepEqual(capturedJobFilters[0], {
     status: { $in: ["pending", "running"] },
     $or: [
       { type: { $in: ["cleanup", "reprocess", "discovery"] } },
@@ -474,4 +476,163 @@ test("collectSyncFreshness scopes connection-owned jobs to eligible pilot owners
       { type: "detect", "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] } },
     ],
   });
+  assert.deepEqual(capturedJobFilters[1], {
+    type: "detect",
+    status: "done",
+    "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] },
+    $or: [{ terminalError: true }, { error: { $nin: ["", null] } }],
+  });
+});
+
+test("terminal detect failures fail freshness even while sync timestamps are fresh, without double-counting duplicates", () => {
+  const freshSync = new Date(BASE_NOW.getTime() - 120_000);
+  const conn = {
+    connectedAt: new Date(BASE_NOW.getTime() - 10 * 86_400_000),
+    lastSuccessfulSync: freshSync,
+    completedThrough: freshSync,
+  };
+
+  const doneTerminal = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [conn],
+    jobs: [
+      { _id: "job-detect-1", type: "detect", status: "done", terminalError: true, error: "detection_event_limit", consecutiveFailures: 1, attempts: 1 },
+      { _id: "job-detect-1", type: "detect", status: "done", terminalError: true, error: "detection_event_limit", consecutiveFailures: 1, attempts: 1 },
+    ],
+  });
+  assert.equal(doneTerminal.healthy, false);
+  assert.equal(doneTerminal.ingestionHealthy, true);
+  assert.equal(doneTerminal.detectionHealthy, false);
+  assert.equal(doneTerminal.jobs.total, 0);
+  assert.equal(doneTerminal.jobs.terminalDetectionFailures, 1);
+  assert.deepEqual(doneTerminal.alertReasons, ["terminal_detection_failures"]);
+
+  const reopenedCooldown = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [conn],
+    jobs: [
+      { type: "detect", status: "pending", terminalError: false, error: "detection_event_limit", runAt: new Date(BASE_NOW.getTime() + 600_000), consecutiveFailures: 1, attempts: 1 },
+      { type: "detect", status: "pending", terminalError: false, error: "invalid_evaluated_through", runAt: new Date(BASE_NOW.getTime() + 600_000), consecutiveFailures: 1, attempts: 1 },
+      { type: "detect", status: "pending", terminalError: false, error: "ECONNRESET", runAt: new Date(BASE_NOW.getTime() + 60_000), consecutiveFailures: 1, attempts: 1 },
+    ],
+  });
+  assert.equal(reopenedCooldown.healthy, false);
+  assert.equal(reopenedCooldown.ingestionHealthy, true);
+  assert.equal(reopenedCooldown.detectionHealthy, false);
+  assert.equal(reopenedCooldown.jobs.terminalDetectionFailures, 2);
+  assert.deepEqual(reopenedCooldown.alertReasons, ["terminal_detection_failures"]);
+});
+
+test("multi-tick healthy empty scrobble scan stays green within age budget without per-tick cursor advances", () => {
+  const lastSync = new Date("2026-11-27T10:00:00Z");
+  const conn = {
+    connectedAt: new Date("2026-11-01T00:00:00Z"),
+    lastSuccessfulSync: lastSync,
+    completedThrough: lastSync,
+  };
+  const validScope = {
+    requireScope: true,
+    expectedDbName: "rescened_prod",
+    actualDbName: "rescened_prod",
+    syncEnabled: true,
+    detectionEnabled: true,
+    pilotCount: 1,
+  };
+
+  // Tick 1 (6m after lastSync) and Tick 2 (11m after lastSync) share the exact same cursor/sync timestamp.
+  for (const offsetMinutes of [6, 11, 29]) {
+    const res = evaluateSyncFreshness({
+      now: new Date(lastSync.getTime() + offsetMinutes * 60_000),
+      connections: [conn],
+      jobs: [],
+      scope: validScope,
+    });
+    assert.equal(res.healthy, true);
+    assert.equal(res.scopeValid, true);
+    assert.equal(res.emptyScanHealthy, true);
+    assert.deepEqual(res.alertReasons, []);
+  }
+
+  // Only once maxSyncAgeSeconds / maxCursorLagSeconds (1800s) is exceeded does freshness flip to alert.
+  const staleRes = evaluateSyncFreshness({
+    now: new Date(lastSync.getTime() + 31 * 60_000),
+    connections: [conn],
+    jobs: [],
+    scope: validScope,
+  });
+  assert.equal(staleRes.healthy, false);
+  assert.equal(staleRes.scopeValid, true);
+  assert.deepEqual(staleRes.alertReasons, ["stale_last_successful_sync", "stale_completed_through"]);
+});
+
+test("fail-closed scope matrix rejects missing DB name, wrong DB, missing flags, empty pilot list, 0 connections, and paused-only connections without leaking DB names", () => {
+  const freshSync = new Date(BASE_NOW.getTime() - 60_000);
+  const activeConn = {
+    connectedAt: new Date(BASE_NOW.getTime() - 86_400_000),
+    lastSuccessfulSync: freshSync,
+    completedThrough: freshSync,
+  };
+
+  const cases = [
+    {
+      name: "missing expected db",
+      connections: [activeConn],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "", actualDbName: "secret_actual_db", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "missing_expected_db_name",
+    },
+    {
+      name: "unexpected db name",
+      connections: [activeConn],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_actual_db", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "unexpected_database_name",
+    },
+    {
+      name: "missing required flags",
+      connections: [activeConn],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db", syncEnabled: true, detectionEnabled: false, pilotCount: 1 },
+      expectedReason: "missing_required_flags",
+    },
+    {
+      name: "missing pilot scope",
+      connections: [],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db", syncEnabled: true, detectionEnabled: true, pilotCount: 0 },
+      expectedReason: "missing_pilot_scope",
+    },
+    {
+      name: "zero matching pilot connections",
+      connections: [],
+      pausedConnections: 0,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "no_matching_pilot_connections",
+    },
+    {
+      name: "deliberate pilot pause",
+      connections: [],
+      pausedConnections: 1,
+      scope: { requireScope: true, expectedDbName: "secret_expected_db", actualDbName: "secret_expected_db", syncEnabled: true, detectionEnabled: true, pilotCount: 1 },
+      expectedReason: "no_active_pilot_connections_paused",
+    },
+  ];
+
+  for (const c of cases) {
+    const res = evaluateSyncFreshness({
+      now: BASE_NOW,
+      connections: c.connections,
+      pausedConnections: c.pausedConnections,
+      jobs: [],
+      scope: c.scope,
+    });
+    assert.equal(res.healthy, false, c.name);
+    assert.equal(res.scopeValid, false, c.name);
+    assert.equal(res.ingestionHealthy, false, c.name);
+    assert.equal(res.detectionHealthy, false, c.name);
+    assert.ok(res.alertReasons.includes(c.expectedReason), `${c.name}: expected ${c.expectedReason}, got ${JSON.stringify(res.alertReasons)}`);
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes("secret_expected_db"), false, c.name);
+    assert.equal(serialized.includes("secret_actual_db"), false, c.name);
+  }
 });
