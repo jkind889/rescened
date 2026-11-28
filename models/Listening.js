@@ -134,6 +134,8 @@ const albumMappingSchema = new mongoose.Schema({
 albumMappingSchema.index({ artistKey: 1, albumKey: 1, status: 1 });
 // The worker's stale-mapping pass scans active mappings.
 albumMappingSchema.index({ status: 1 });
+// Batched detection reconciliation loads active mappings for a bounded album chunk.
+albumMappingSchema.index({ status: 1, albumId: 1 });
 
 const mappingAuditSchema = new mongoose.Schema({
   auditId: uuid,
@@ -278,6 +280,8 @@ const detectionSchema = new mongoose.Schema({
   expiresAt: { type: Date, required: true, index: { expires: 0 } },
 }, { timestamps: true });
 detectionSchema.index({ connectionId: 1, eventIds: 1 });
+// Batched detection discovery, reconciliation, and publication scope by connection and album.
+detectionSchema.index({ connectionId: 1, albumId: 1 });
 detectionSchema.index({ userId: 1, startedAt: -1 });
 // Owner detection pages sort one connection's sessions newest first.
 detectionSchema.index({ connectionId: 1, startedAt: -1, _id: -1 });
