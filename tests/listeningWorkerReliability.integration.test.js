@@ -318,8 +318,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       payload: { connectionId: String(conn._id) },
       status: "pending",
       runAt: detectRunAt,
-      attempts: 10,
-      consecutiveFailures: 10,
+      attempts: 5,
+      consecutiveFailures: 2,
     });
 
     const failingDetect = await runWorkerOnce(workerOptions({
@@ -334,10 +334,15 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
 
     let detectJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(detectJob.status, "pending");
-    assert.equal(detectJob.attempts, 11);
-    assert.equal(detectJob.consecutiveFailures, 11);
+    assert.equal(detectJob.attempts, 6);
+    assert.equal(detectJob.consecutiveFailures, 3);
     assert.ok(detectJob.runAt.getTime() > now.getTime(), "detect must back off past now");
-    assert.equal(detectJob.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 11, consecutiveFailures: 11 }));
+    assert.equal(detectJob.runAt.getTime(), now.getTime() + jobRetryDelayMs({ type: "detect", consecutiveFailures: 3 }));
+    assert.notEqual(
+      detectJob.runAt.getTime(),
+      now.getTime() + jobRetryDelayMs({ type: "detect", attempts: 6 }),
+      "backoff must use consecutiveFailures rather than cumulative attempts",
+    );
 
     const nextNow = new Date(detectJob.runAt.getTime() + 1_000);
     const leaseLostDetect = await runWorkerOnce(workerOptions({
@@ -966,20 +971,29 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     let pendingJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(pendingJob.status, "pending");
     assert.equal(pendingJob.progress.detect.albumCursor, sortedAlbumIds[5]);
+    assert.equal(pendingJob.rerunRequested, true);
     assert.equal(pendingJob.progress.rerun, true);
 
-    await Job.updateOne({ _id: pendingJob._id }, { $unset: { "progress.rerun": "" } });
+    await Job.updateOne(
+      { _id: pendingJob._id },
+      { $unset: { "progress.rerun": "" }, $set: { rerunRequested: false, rerunRunAt: null, rerunPayload: null, rerunResetBackoff: false } },
+    );
     await setAutoDiary({ userId: "user-1", body: { enabled: true }, env: FULL_ENV, clock: () => now });
     pendingJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(pendingJob.status, "pending");
     assert.equal(pendingJob.progress.detect.albumCursor, sortedAlbumIds[5]);
+    assert.equal(pendingJob.rerunRequested, true);
     assert.equal(pendingJob.progress.rerun, true);
 
-    await Job.updateOne({ _id: pendingJob._id }, { $unset: { "progress.rerun": "" } });
+    await Job.updateOne(
+      { _id: pendingJob._id },
+      { $unset: { "progress.rerun": "" }, $set: { rerunRequested: false, rerunRunAt: null, rerunPayload: null, rerunResetBackoff: false } },
+    );
     await enqueueDetectionForMapping(albums[1].mapping, { enqueueJob, env: FULL_ENV, pilotAllowed, runAt: now });
     pendingJob = await Job.findOne({ key: `detect:${conn._id}` }).lean();
     assert.equal(pendingJob.status, "pending");
     assert.equal(pendingJob.progress.detect.albumCursor, sortedAlbumIds[5]);
+    assert.equal(pendingJob.rerunRequested, true);
     assert.equal(pendingJob.progress.rerun, true);
 
     // Now test running detect receiving setTimeZone, setAutoDiary, and enqueueDetectionForMapping concurrently
@@ -1535,6 +1549,41 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       if (prevModerators === undefined) delete process.env.MODERATOR_USER_IDS;
       else process.env.MODERATOR_USER_IDS = prevModerators;
     }
+
+    // Concurrent first-insert race: caller 2 reads null, caller 1 inserts & claims running, caller 2 sees upsertedCount=0 -> retries CAS & marks rerunRequested.
+    const firstRaceKey = `reprocess:first-race:${conn._id}`;
+    let racedFirstInsert = false;
+    const raceWrappedJob = {
+      findOne(...args) {
+        const query = Job.findOne(...args);
+        const origLean = query.lean.bind(query);
+        query.lean = async () => origLean();
+        return query;
+      },
+      async updateOne(filter, update, opts) {
+        if (!racedFirstInsert && filter?.key === firstRaceKey && opts?.upsert) {
+          racedFirstInsert = true;
+          await enqueueJob("reprocess", firstRaceKey, { key: "k1", mappingId: "m1", mappingRevision: 1 }, { runAt: now });
+          await Job.findOneAndUpdate(
+            { key: firstRaceKey, status: "pending" },
+            { $set: { status: "running", leaseToken: "first-race-tok", leaseUntil: new Date(now.getTime() + 60_000), leaseOwner: "worker-1" }, $inc: { attempts: 1 } },
+          );
+        }
+        return Job.updateOne(filter, update, opts);
+      },
+      findOneAndUpdate: (...args) => Job.findOneAndUpdate(...args),
+    };
+    const raceResult = await enqueueJob("reprocess", firstRaceKey, { key: "k1", mappingId: "m1", mappingRevision: 2 }, {
+      reopenDone: true,
+      rerunRunning: true,
+      refreshPending: true,
+      runAt: now,
+      Job: raceWrappedJob,
+    });
+    assert.equal(racedFirstInsert, true);
+    assert.equal(raceResult.status, "running");
+    assert.equal(raceResult.rerunRequested, true);
+    assert.equal(raceResult.rerunPayload.mappingRevision, 2);
   });
 
   await t.test("Scenario G: transactional write fencing prevents stale failure errors, retention gaps, and reprocess fanout", async (t) => {
@@ -1654,6 +1703,141 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     } finally {
       repSpy.mock.restore();
     }
+
+    // Subcase 1b: post-Connection.updateOne lease expiry on terminal sync failure rolls back BOTH Connection.error and Connection.nextSyncAt.
+    await Connection.updateOne({ _id: conn._id }, { $set: { state: "active", revision: 1, error: null, nextSyncAt: t0, completedThrough: t0 } });
+    await enqueueJob("sync", syncKey, { connectionId: String(conn._id), connectionRevision: 1 }, { reopenDone: true, reopenTerminal: true, runAt: t0 });
+    let termClock = t0;
+    const origTermConnUpdate = Connection.updateOne.bind(Connection);
+    const termSpy = t.mock.method(Connection, "updateOne", async function (filter, update, opts) {
+      const res = await origTermConnUpdate(filter, update, opts);
+      if (update?.$set?.error?.code === "lastfm_page_limit_exceeded" && opts?.session) {
+        termClock = new Date(t0.getTime() + leaseMs + 5_000);
+      }
+      return res;
+    });
+    try {
+      const termFail = await runWorkerOnce(workerOptions({
+        workerId: "sync-term-stale",
+        leaseMs,
+        clock: () => termClock,
+        types: ["sync"],
+        provider: {
+          async recentTracks() {
+            return { page: 1, totalPages: 1001, tracks: [] };
+          },
+        },
+      }));
+      assert.equal(termFail.error, "job_lease_lost");
+      const connAfterTerm = await Connection.findById(conn._id).lean();
+      assert.equal(connAfterTerm.error, null);
+      assert.equal(connAfterTerm.nextSyncAt.toISOString(), t0.toISOString());
+    } finally {
+      termSpy.mock.restore();
+    }
+
+    // Subcase 4: older separate discovery job cannot overwrite a newer job's clean MappingCase state.
+    const discCase = await MappingCase.create({
+      caseId: crypto.randomUUID(),
+      key: mappingKey("Concurrent Artist", "Concurrent Album"),
+      artist: "Concurrent Artist",
+      album: "Concurrent Album",
+      artistKey: normalize("Concurrent Artist"),
+      albumKey: normalize("Concurrent Album"),
+      status: "pending",
+      revision: 1,
+      discoveryGeneration: 0,
+      evidenceHash: "hash-0",
+      discoveryError: "prior_error",
+    });
+    const job1Key = `discovery:${discCase.key}:1`;
+    const job2Key = `discovery:${discCase.caseId}`;
+    await enqueueJob("discovery", job1Key, { caseId: discCase.caseId, key: discCase.key }, { runAt: t0 });
+    const pausedOldA = deferred();
+    const resumeOldA = deferred();
+    let job1Paused = false;
+    const oldJobA = runWorkerOnce(workerOptions({
+      workerId: "disc-old-a",
+      clock: () => t0,
+      types: ["discovery"],
+      discovery: {
+        async discover() {
+          if (!job1Paused) {
+            job1Paused = true;
+            pausedOldA.resolve();
+            await resumeOldA.promise;
+          }
+          return { incomplete: false, candidates: [], evidence: [], evidenceHash: "hash-stale-a" };
+        },
+      },
+    }));
+    await pausedOldA.promise;
+
+    const tNewer = new Date(t0.getTime() + 5_000);
+    await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { runAt: tNewer });
+    const newJobRes = await runWorkerOnce(workerOptions({
+      workerId: "disc-new-a",
+      clock: () => tNewer,
+      types: ["discovery"],
+      discovery: {
+        async discover() {
+          return { incomplete: false, candidates: [], evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }], evidenceHash: "hash-new-a" };
+        },
+      },
+    }));
+    assert.equal(newJobRes.status, "done");
+
+    resumeOldA.resolve();
+    const oldJobARes = await oldJobA;
+    assert.equal(oldJobARes.error, "mapping_case_revision_changed");
+    let caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
+    assert.equal(caseSnap.revision, 2);
+    assert.equal(caseSnap.discoveryGeneration, 1);
+    assert.equal(caseSnap.evidenceHash, "hash-new-a");
+    assert.equal(caseSnap.discoveryError, "");
+    assert.equal(caseSnap.refreshedAt.toISOString(), tNewer.toISOString());
+
+    // Now test case (b): older job fails with lastfm_timeout after newer job succeeded with UNCHANGED evidence (revision stays 2, discoveryGeneration advances 1 -> 2).
+    const job3Key = `discovery:${discCase.key}:2`;
+    const tEvenNewer = new Date(tNewer.getTime() + 5_000);
+    await enqueueJob("discovery", job3Key, { caseId: discCase.caseId, key: discCase.key }, { runAt: tNewer });
+    const pausedOldB = deferred();
+    const resumeOldB = deferred();
+    const oldJobB = runWorkerOnce(workerOptions({
+      workerId: "disc-old-b",
+      clock: () => tNewer,
+      types: ["discovery"],
+      discovery: {
+        async discover() {
+          pausedOldB.resolve();
+          await resumeOldB.promise;
+          throw Object.assign(new Error("timed out"), { code: "lastfm_timeout" });
+        },
+      },
+    }));
+    await pausedOldB.promise;
+
+    await enqueueJob("discovery", job2Key, { caseId: discCase.caseId, key: discCase.key }, { reopenDone: true, runAt: tEvenNewer });
+    const unchangedNewRes = await runWorkerOnce(workerOptions({
+      workerId: "disc-new-b",
+      clock: () => tEvenNewer,
+      types: ["discovery"],
+      discovery: {
+        async discover() {
+          return { incomplete: false, candidates: caseSnap.candidates, evidence: caseSnap.evidence, evidenceHash: "hash-new-a" };
+        },
+      },
+    }));
+    assert.equal(unchangedNewRes.status, "done");
+
+    resumeOldB.resolve();
+    const oldJobBRes = await oldJobB;
+    assert.equal(oldJobBRes.error, "lastfm_timeout");
+    caseSnap = await MappingCase.findOne({ caseId: discCase.caseId }).lean();
+    assert.equal(caseSnap.revision, 2);
+    assert.equal(caseSnap.discoveryGeneration, 2);
+    assert.equal(caseSnap.discoveryError, "");
+    assert.equal(caseSnap.refreshedAt.toISOString(), tEvenNewer.toISOString());
   });
 
   await t.test("Scenario H: 60-album detect backlog finishes all albums 00-59 even as 3 healthy syncs advance completedThrough", async () => {
@@ -1721,6 +1905,103 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const run4 = await runWorkerOnce(workerOptions({ clock: () => new Date(latestCursor.getTime() + 3_000), types: ["detect"] }));
     assert.equal(run4.status, "done");
     assert.equal(await Detection.countDocuments(), 60);
+
+    // Subcase H2: sync empty-scan race — pending detect (progress: {}) vs sync transaction advancing completedThrough & fencing pending job.
+    await reset();
+    const tRace1 = new Date("2026-11-27T11:00:00Z");
+    const tRace2 = new Date("2026-11-27T11:05:00Z");
+    const raceConn = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: BASE_START,
+      windows: [{ start: BASE_START, end: null }],
+      lastSuccessfulSync: tRace1,
+      completedThrough: tRace1,
+    });
+    const raceAlbumSeed = await seedAlbumWithBaseline({ title: "EmptyRace Album", artist: "EmptyRace Artist", trackCount: 10, reviewedAt: new Date(tRace1.getTime() - DAY) });
+    await enqueueJob("detect", `detect:${raceConn._id}`, { connectionId: String(raceConn._id) }, { runAt: tRace1 });
+    await enqueueJob("sync", `sync:${raceConn._id}`, { connectionId: String(raceConn._id), connectionRevision: 1 }, { runAt: tRace2 });
+
+    const pausedAfterSyncEnqueue = deferred();
+    const resumeSyncCommit = deferred();
+    let interceptedSyncPendingFence = false;
+    const origJobFau = Job.findOneAndUpdate.bind(Job);
+    const syncRaceSpy = t.mock.method(Job, "findOneAndUpdate", function (filter, update, opts) {
+      if (!interceptedSyncPendingFence && opts?.session && filter?.status === "pending" && update?.$inc?.requestGeneration === 1) {
+        interceptedSyncPendingFence = true;
+        return origJobFau(filter, update, opts).then(async (doc) => {
+          pausedAfterSyncEnqueue.resolve();
+          await resumeSyncCommit.promise;
+          return doc;
+        });
+      }
+      return origJobFau(filter, update, opts);
+    });
+
+    let syncPromise;
+    let detectRacePromise;
+    try {
+      syncPromise = runWorkerOnce(workerOptions({
+        workerId: "sync-empty-race",
+        clock: () => tRace2,
+        types: ["sync"],
+        provider: {
+          async recentTracks({ page }) {
+            return {
+              page,
+              totalPages: 1,
+              tracks: range(1, 10).map((n) => makeTrack(`Track ${n}`, new Date(tRace1.getTime() + n * 5_000), "EmptyRace Album", "EmptyRace Artist")),
+            };
+          },
+        },
+      }));
+      await pausedAfterSyncEnqueue.promise;
+      detectRacePromise = runWorkerOnce(workerOptions({
+        workerId: "detect-empty-race",
+        clock: () => tRace1,
+        types: ["detect"],
+      }));
+      await new Promise((r) => setTimeout(r, 50));
+      resumeSyncCommit.resolve();
+      const [syncRes, detectRaceRes] = await Promise.all([syncPromise, detectRacePromise]);
+      assert.equal(interceptedSyncPendingFence, true);
+      assert.equal(syncRes.status, "done");
+      assert.equal(detectRaceRes.processed, true);
+    } finally {
+      syncRaceSpy.mock.restore();
+    }
+
+    for (let step = 0; step < 3; step += 1) {
+      const pending = await Job.findOne({ key: `detect:${raceConn._id}`, status: "pending" }).lean();
+      if (!pending) break;
+      await runWorkerOnce(workerOptions({ clock: () => new Date(tRace2.getTime() + (step + 1) * 1_000), types: ["detect"] }));
+    }
+    assert.equal(await Detection.countDocuments({ connectionId: raceConn._id, albumId: raceAlbumSeed.album.albumId }), 1);
+
+    // Completed checkpoint with albumCursor: null still counts as existing progress when enqueueJob marks pending rerun.
+    await Job.updateOne(
+      { key: `detect:${raceConn._id}` },
+      {
+        $set: {
+          status: "pending",
+          progress: { detect: { connectionRevision: 1, evaluatedThrough: tRace1.toISOString(), albumCursor: null, complete: true } },
+          requestGeneration: 0,
+          rerunRequested: false,
+        },
+      },
+    );
+    const completedCpRerun = await enqueueJob(
+      "detect",
+      `detect:${raceConn._id}`,
+      { connectionId: String(raceConn._id) },
+      { reopenDone: true, rerunRunning: true, runAt: tRace2 },
+    );
+    assert.equal(completedCpRerun.rerunRequested, true);
+    assert.equal(completedCpRerun.progress.rerun, true);
+    assert.equal(completedCpRerun.requestGeneration, 1);
   });
 
   await t.test("Scenario I: moderator mapping revoke racing detect read prevents automatic listen publication", async (t) => {
@@ -1775,7 +2056,8 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       resumeAfterRevoke.resolve();
       const firstResult = await detectPromise;
       assert.equal(intercepted, true);
-      assert.ok(firstResult.processed);
+      assert.equal(firstResult.status, "done");
+      assert.equal(await Detection.countDocuments(), 0);
       assert.equal(await Listen.countDocuments(), 0, "revoked mapping race must never publish a Listen");
       assert.equal(await AutomaticListenReceipt.countDocuments(), 0, "revoked mapping race must never create a receipt");
     } finally {
@@ -1875,6 +2157,26 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.deepEqual(batchEvents, Array(5).fill(MAX_DETECT_ALBUMS_PER_TRANSACTION));
     assert.equal(batchEvents.reduce((a, b) => a + b, 0), MAX_DETECT_ALBUMS_PER_RUN);
     assert.equal(await Detection.countDocuments(), MAX_DETECT_ALBUMS_PER_RUN);
+
+    // Clamping check with detectBatchSize: 7 proves the final batch trims to remaining run allowance (50 = 7*7 + 1).
+    await Detection.deleteMany({});
+    await DetectionEvidence.deleteMany({});
+    await Listen.deleteMany({});
+    await AutomaticListenReceipt.deleteMany({});
+    await Job.updateOne({ key }, { $set: { status: "pending", runAt: afterCooldown, progress: {}, error: "", attempts: 0, consecutiveFailures: 0, terminalError: false, rerunRequested: false, rerunPayload: null, rerunRunAt: null, rerunResetBackoff: false } });
+    const batchEvents7 = [];
+    const clampRun7 = await runWorkerOnce(workerOptions({
+      clock: () => afterCooldown,
+      types: ["detect"],
+      detectBatchSize: 7,
+      diagnostics: (ev) => {
+        if (ev.type === "detect" && ev.stage === "reconcile") batchEvents7.push(ev.albums);
+      },
+    }));
+    assert.equal(clampRun7.status, "pending");
+    assert.deepEqual(batchEvents7, [7, 7, 7, 7, 7, 7, 7, 1]);
+    assert.equal(batchEvents7.reduce((a, b) => a + b, 0), MAX_DETECT_ALBUMS_PER_RUN);
+    assert.equal(await Detection.countDocuments(), MAX_DETECT_ALBUMS_PER_RUN);
   });
 
   await t.test("Scenario K: baseline head-fence rollback, single-pass vs chunked equivalence, and tx retry budget exhaustion", async () => {
@@ -1923,7 +2225,9 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     }
 
     // 1) Head-fence rollback assertion when detect batch throws job_lease_lost after baselinesForAlbums runs.
-    const headBefore = await Baselines.Head.findOne({ targetId: albums[0].album.albumId }).lean();
+    const firstSortedAlbumId = albums.map((a) => a.album.albumId).sort()[0];
+    const headBefore = await Baselines.Head.findOne({ targetId: firstSortedAlbumId }).select("+workerFence").lean();
+    let fenceInsideTx = "";
     await enqueueJob("detect", `detect:${connB._id}`, { connectionId: String(connB._id) }, { runAt: now });
     const failEnv = { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "user-1,user-2" };
     const headFail = await runWorkerOnce(workerOptions({
@@ -1936,13 +2240,16 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         const orig = session.withTransaction.bind(session);
         session.withTransaction = (fn) => orig(async () => {
           await fn();
+          const insideHead = await Baselines.Head.findOne({ targetId: firstSortedAlbumId }).session(session).select("+workerFence").lean();
+          fenceInsideTx = insideHead.workerFence;
           throw new WorkerError("job_lease_lost");
         });
         return session;
       },
     }));
     assert.equal(headFail.error, "job_lease_lost");
-    const headAfterFail = await Baselines.Head.findOne({ targetId: albums[0].album.albumId }).lean();
+    assert.ok(fenceInsideTx && fenceInsideTx !== (headBefore.workerFence || ""), "head fence must have been written inside tx");
+    const headAfterFail = await Baselines.Head.findOne({ targetId: firstSortedAlbumId }).select("+workerFence").lean();
     assert.equal(headAfterFail.workerFence || "", headBefore.workerFence || "");
 
     // 2) Full single-pass vs multi-chunk equivalence comparison.
@@ -2000,9 +2307,10 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(await AutomaticListenReceipt.countDocuments({ userId: "user-1" }), 10);
     assert.equal(await AutomaticListenReceipt.countDocuments({ userId: "user-2" }), 10);
 
-    // 3) Exhausting detect_transaction_retry_budget_exceeded sets error + consecutiveFailures + backoff.
+    // 3) Exhausting detect_transaction_retry_budget_exceeded on a real tx retry sets error + consecutiveFailures + backoff.
     await enqueueJob("detect", `detect:${connB._id}`, { connectionId: String(connB._id) }, { reopenDone: true, runAt: chunkClock });
     let budgetElapsed = 0;
+    let txAttempt = 0;
     const budgetFail = await runWorkerOnce(workerOptions({
       clock: () => chunkClock,
       env: failEnv,
@@ -2013,12 +2321,20 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         const session = await mongoose.startSession();
         const orig = session.withTransaction.bind(session);
         session.withTransaction = (fn) => orig(async () => {
-          budgetElapsed += 15_000;
-          return fn();
+          txAttempt += 1;
+          const out = await fn();
+          if (txAttempt === 1) {
+            budgetElapsed += 15_000;
+            const err = new mongoose.mongo.MongoServerError({ message: "simulated write conflict", code: 112 });
+            err.addErrorLabel("TransientTransactionError");
+            throw err;
+          }
+          return out;
         });
         return session;
       },
     }));
+    assert.equal(txAttempt, 2);
     assert.equal(budgetFail.status, "error");
     assert.equal(budgetFail.error, "detect_transaction_retry_budget_exceeded");
     const jobAfterBudget = await Job.findOne({ key: `detect:${connB._id}` }).lean();
