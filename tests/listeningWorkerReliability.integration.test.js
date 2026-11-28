@@ -2243,6 +2243,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     const pausedModRefresh = deferred();
     const resumeModRefresh = deferred();
     let refreshAttempt = 0;
+    let genRefreshTimer = null;
     try {
       const firstModRefreshPromise = runWorkerOnce(workerOptions({
         workerId: "disc-mod-gen-retry-1",
@@ -2264,7 +2265,20 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedModRefresh.promise;
+      await Promise.race([
+        pausedModRefresh.promise,
+        firstModRefreshPromise.then((res) => {
+          throw new Error(`G4g worker exited before reaching discovery barrier: ${JSON.stringify(res)}`);
+        }),
+        new Promise((_, reject) => {
+          genRefreshTimer = setTimeout(() => reject(new Error("G4g discovery barrier wait timed out")), 10_000);
+        }),
+      ]).finally(() => {
+        if (genRefreshTimer) {
+          clearTimeout(genRefreshTimer);
+          genRefreshTimer = null;
+        }
+      });
 
       await enqueueJob("discovery", genCaseRevKey, { caseId: genRetryCase.caseId, key: genRetryCase.key }, { runAt: tGenCaseRev });
       const unchangedCommitRes = await runWorkerOnce(workerOptions({
@@ -2311,12 +2325,16 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
         },
       }));
       assert.equal(secondRefreshRes.status, "done");
+      assert.equal(secondRefreshRes.attempt, 2);
+      const completedRetryJob = await Job.findOne({ key: genRefreshKey }).lean();
+      assert.equal(completedRetryJob.attempts, 2);
       const finalGenRetryCase = await MappingCase.findOne({ caseId: genRetryCase.caseId }).lean();
       assert.equal(finalGenRetryCase.evidenceHash, "hash-fresh-after-gen-retry");
       assert.equal(finalGenRetryCase.revision, 2);
       assert.equal(finalGenRetryCase.discoveryGeneration, 2);
       assert.equal(finalGenRetryCase.discoveryError, "");
     } finally {
+      if (genRefreshTimer) clearTimeout(genRefreshTimer);
       resumeModRefresh.resolve();
     }
   });

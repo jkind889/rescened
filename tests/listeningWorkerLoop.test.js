@@ -13,8 +13,8 @@ function harness({
   workerId,
   freshnessIntervalMs,
   checkFreshness,
+  signals = new EventEmitter(),
 }) {
-  const signals = new EventEmitter();
   const sleeps = [];
   const logs = [];
   let disconnected = false;
@@ -523,4 +523,54 @@ test("main runs periodic checkFreshness between slow jobs inside a single pass",
   });
   await run;
   assert.deepEqual(checkedAtJob, [0, 2, 4]);
+});
+
+test("SIGTERM during freshness check or scheduler scan stops before claiming a job", async () => {
+  const freshnessSignals = new EventEmitter();
+  let freshnessRunCalls = 0;
+  const freshnessStop = harness({
+    signals: freshnessSignals,
+    clock: () => 0,
+    schedulers: [],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => {
+      freshnessSignals.emit("SIGTERM");
+      return { status: "ok", healthy: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    runWorkerOnce: async () => {
+      freshnessRunCalls += 1;
+      return { processed: false };
+    },
+    step: () => {
+      assert.fail("worker should exit cleanly without sleeping after SIGTERM");
+    },
+  });
+  await freshnessStop.run;
+  assert.equal(freshnessRunCalls, 0);
+  assert.equal(freshnessStop.isDisconnected(), true);
+
+  const scheduleSignals = new EventEmitter();
+  let scheduleRunCalls = 0;
+  let freshnessChecksAfterSignal = 0;
+  const scheduleStop = harness({
+    signals: scheduleSignals,
+    clock: () => 0,
+    schedulers: [async () => { scheduleSignals.emit("SIGTERM"); }],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => {
+      freshnessChecksAfterSignal += 1;
+      return { status: "ok", healthy: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    runWorkerOnce: async () => {
+      scheduleRunCalls += 1;
+      return { processed: false };
+    },
+    step: () => {
+      assert.fail("worker should exit cleanly without sleeping after SIGTERM");
+    },
+  });
+  await scheduleStop.run;
+  assert.equal(scheduleRunCalls, 0);
+  assert.equal(freshnessChecksAfterSignal, 0);
+  assert.equal(scheduleStop.isDisconnected(), true);
 });

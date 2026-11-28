@@ -127,6 +127,7 @@ async function main(options = {}) {
           // must not stop newly due regular syncs or freshness checks from running on time.
           await runDueSchedulers();
           await maybeCheckFreshness();
+          if (stopping) break;
           const result = await runOnce({ env, workerId, diagnostics: (event) => logDiagnostic(event, log) });
           if (result.status === "error") {
             const failureMeta = {
