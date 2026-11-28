@@ -1125,6 +1125,123 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(otherPilot.syncFreshness.activeConnections, 0);
     assert.equal(otherPilot.syncFreshness.jobs.total, 0);
 
+    // Former-pilot overdue sync/detect/sweep jobs and global discovery/paused-pilot detect scoping.
+    const formerConn = await Connection.create({
+      userId: "former-pilot",
+      username: "former-listener",
+      usernameKey: "former-listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(Date.now() - 2 * DAY),
+      windows: [{ start: new Date(Date.now() - 2 * DAY), end: null }],
+      lastSuccessfulSync: new Date(Date.now() - MINUTE),
+      completedThrough: new Date(Date.now() - MINUTE),
+    });
+    const pausedPilotConn = await Connection.create({
+      userId: "current-pilot",
+      username: "paused-listener",
+      usernameKey: "paused-listener",
+      state: "paused",
+      revision: 1,
+      connectedAt: new Date(Date.now() - 2 * DAY),
+      windows: [{ start: new Date(Date.now() - 2 * DAY), end: new Date(Date.now() - HOUR) }],
+      lastSuccessfulSync: new Date(Date.now() - 2 * HOUR),
+      completedThrough: new Date(Date.now() - 2 * HOUR),
+    });
+    const extraJobKeys = [
+      `sync:${formerConn._id}`,
+      `detect:${formerConn._id}`,
+      `sweep:${formerConn._id}`,
+      `sync:${pausedPilotConn._id}`,
+      `detect:${pausedPilotConn._id}`,
+      "discovery:global-check",
+    ];
+    await Job.create([
+      {
+        key: extraJobKeys[0],
+        type: "sync",
+        payload: { connectionId: String(formerConn._id) },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 1,
+      },
+      {
+        key: extraJobKeys[1],
+        type: "detect",
+        payload: { connectionId: String(formerConn._id) },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 8,
+        consecutiveFailures: 8,
+        error: "ECONNRESET",
+      },
+      {
+        key: extraJobKeys[2],
+        type: "sweep",
+        payload: { connectionId: String(formerConn._id) },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 8,
+        consecutiveFailures: 8,
+        error: "ECONNRESET",
+      },
+      {
+        key: extraJobKeys[3],
+        type: "sync",
+        payload: { connectionId: String(pausedPilotConn._id) },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 1,
+      },
+      {
+        key: extraJobKeys[4],
+        type: "detect",
+        payload: { connectionId: String(pausedPilotConn._id) },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 8,
+        consecutiveFailures: 8,
+        error: "ECONNRESET",
+      },
+    ]);
+    try {
+      const zeroPilotWithFormerJobs = await collectMetrics(new Date(), {
+        env: { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "other-pilot-user" },
+      });
+      assert.equal(zeroPilotWithFormerJobs.syncFreshness.healthy, true);
+      assert.deepEqual(zeroPilotWithFormerJobs.syncFreshness.alertReasons, []);
+      assert.equal(zeroPilotWithFormerJobs.syncFreshness.jobs.total, 0);
+
+      await Job.create({
+        key: extraJobKeys[5],
+        type: "discovery",
+        payload: { caseId: crypto.randomUUID(), key: "global" },
+        status: "pending",
+        runAt: stalledAt,
+        attempts: 8,
+        consecutiveFailures: 8,
+        error: "ECONNRESET",
+      });
+      const globalNoPilot = await collectMetrics(new Date(), {
+        env: { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "" },
+      });
+      assert.equal(globalNoPilot.syncFreshness.healthy, false);
+      assert.deepEqual(globalNoPilot.syncFreshness.alertReasons, ["repeated_job_failures"]);
+      assert.equal(globalNoPilot.syncFreshness.jobs.total, 1);
+
+      await Job.deleteOne({ key: extraJobKeys[5] });
+      const pausedOnlyPilot = await collectMetrics(new Date(), {
+        env: { ...FULL_ENV, LASTFM_PILOT_USER_IDS: "current-pilot" },
+      });
+      assert.equal(pausedOnlyPilot.syncFreshness.healthy, false);
+      assert.deepEqual(pausedOnlyPilot.syncFreshness.alertReasons, ["repeated_job_failures"]);
+      assert.equal(pausedOnlyPilot.syncFreshness.jobs.starvedSync, 0);
+      assert.equal(pausedOnlyPilot.syncFreshness.jobs.total, 1);
+    } finally {
+      await Job.deleteMany({ key: { $in: extraJobKeys } });
+      await Connection.deleteMany({ _id: { $in: [formerConn._id, pausedPilotConn._id] } });
+    }
+
     const stalledMetrics = await collectMetrics(new Date(), { env: secretEnv });
     assert.equal(stalledMetrics.syncFreshness.healthy, false);
     assert.ok(stalledMetrics.syncFreshness.alertReasons.includes("stale_last_successful_sync"));
@@ -2099,6 +2216,109 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     } finally {
       discFailExpirySpy.mock.restore();
     }
+
+    // Subcase 4g: generation-only conflict on moderator_refresh retries with backoff and commits on attempt 2.
+    await Job.deleteMany({ type: "discovery" });
+    const genRetryCase = await MappingCase.create({
+      caseId: crypto.randomUUID(),
+      key: mappingKey("Gen Retry Artist", "Gen Retry Album"),
+      artist: "Gen Retry Artist",
+      album: "Gen Retry Album",
+      artistKey: normalize("Gen Retry Artist"),
+      albumKey: normalize("Gen Retry Album"),
+      status: "no_catalog_match",
+      revision: 1,
+      discoveryGeneration: 0,
+      candidates: [],
+      evidence: [],
+      evidenceHash: "hash-unchanged",
+      discoveryError: "",
+    });
+    const genCaseRevKey = `discovery:${genRetryCase.key}:1`;
+    const genRefreshKey = `discovery:${genRetryCase.caseId}`;
+    const tGenStart = new Date("2026-11-27T10:35:00Z");
+    const tGenCaseRev = new Date(tGenStart.getTime() + 2_000);
+    const tGenRefresh = new Date(tGenStart.getTime() + 5_000);
+    await enqueueJob("discovery", genRefreshKey, { caseId: genRetryCase.caseId, key: genRetryCase.key }, { runAt: tGenStart });
+    const pausedModRefresh = deferred();
+    const resumeModRefresh = deferred();
+    let refreshAttempt = 0;
+    try {
+      const firstModRefreshPromise = runWorkerOnce(workerOptions({
+        workerId: "disc-mod-gen-retry-1",
+        clock: () => tGenStart,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            refreshAttempt += 1;
+            if (refreshAttempt === 1) {
+              pausedModRefresh.resolve();
+              await resumeModRefresh.promise;
+            }
+            return {
+              incomplete: false,
+              candidates: [],
+              evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }],
+              evidenceHash: "hash-fresh-after-gen-retry",
+            };
+          },
+        },
+      }));
+      await pausedModRefresh.promise;
+
+      await enqueueJob("discovery", genCaseRevKey, { caseId: genRetryCase.caseId, key: genRetryCase.key }, { runAt: tGenCaseRev });
+      const unchangedCommitRes = await runWorkerOnce(workerOptions({
+        workerId: "disc-case-rev-unchanged",
+        clock: () => tGenCaseRev,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            return {
+              incomplete: false,
+              candidates: genRetryCase.candidates,
+              evidence: genRetryCase.evidence,
+              evidenceHash: "hash-unchanged",
+            };
+          },
+        },
+      }));
+      assert.equal(unchangedCommitRes.status, "done");
+
+      resumeModRefresh.resolve();
+      const firstRefreshRes = await firstModRefreshPromise;
+      assert.equal(firstRefreshRes.error, "mapping_case_revision_changed");
+      const retryScheduledJob = await Job.findOne({ key: genRefreshKey }).lean();
+      assert.equal(retryScheduledJob.status, "pending");
+      assert.equal(retryScheduledJob.terminalError, false);
+      assert.equal(retryScheduledJob.consecutiveFailures, 1);
+      assert.ok(retryScheduledJob.runAt.getTime() > tGenStart.getTime());
+      assert.equal((await MappingCase.findOne({ caseId: genRetryCase.caseId }).lean()).discoveryError, "");
+
+      const tRetryRun = new Date(Math.max(tGenRefresh.getTime(), retryScheduledJob.runAt.getTime()));
+      const secondRefreshRes = await runWorkerOnce(workerOptions({
+        workerId: "disc-mod-gen-retry-2",
+        clock: () => tRetryRun,
+        types: ["discovery"],
+        discovery: {
+          async discover() {
+            return {
+              incomplete: false,
+              candidates: [],
+              evidence: [{ source: "candidate_discovery", candidatesFound: 0, candidatesShown: 0 }],
+              evidenceHash: "hash-fresh-after-gen-retry",
+            };
+          },
+        },
+      }));
+      assert.equal(secondRefreshRes.status, "done");
+      const finalGenRetryCase = await MappingCase.findOne({ caseId: genRetryCase.caseId }).lean();
+      assert.equal(finalGenRetryCase.evidenceHash, "hash-fresh-after-gen-retry");
+      assert.equal(finalGenRetryCase.revision, 2);
+      assert.equal(finalGenRetryCase.discoveryGeneration, 2);
+      assert.equal(finalGenRetryCase.discoveryError, "");
+    } finally {
+      resumeModRefresh.resolve();
+    }
   });
 
   await t.test("Scenario H: 60-album detect backlog finishes all albums 00-59 even as 3 healthy syncs advance completedThrough", async () => {
@@ -2219,6 +2439,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     });
 
     let syncPromise;
+    let outerBarrierTimer = null;
     try {
       syncPromise = runWorkerOnce(workerOptions({
         workerId: "sync-empty-race",
@@ -2234,7 +2455,20 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
           },
         },
       }));
-      await pausedAfterSyncRead.promise;
+      await Promise.race([
+        pausedAfterSyncRead.promise,
+        syncPromise.then((res) => {
+          throw new Error(`H2 sync exited before reaching read barrier: ${JSON.stringify(res)}`);
+        }),
+        new Promise((_, reject) => {
+          outerBarrierTimer = setTimeout(() => reject(new Error("H2 outer sync barrier wait timed out")), 10_000);
+        }),
+      ]).finally(() => {
+        if (outerBarrierTimer) {
+          clearTimeout(outerBarrierTimer);
+          outerBarrierTimer = null;
+        }
+      });
 
       const detectRaceRes = await runWorkerOnce(workerOptions({
         workerId: "detect-empty-race",
@@ -2252,6 +2486,7 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
       assert.equal((await Connection.findById(raceConn._id).lean()).completedThrough.toISOString(), tRace2.toISOString());
       assert.equal((await Job.findOne({ key: `detect:${raceConn._id}` }).lean()).status, "pending");
     } finally {
+      if (outerBarrierTimer) clearTimeout(outerBarrierTimer);
       if (barrierTimer) clearTimeout(barrierTimer);
       resumeSyncWrite.resolve();
       syncReadSpy.mock.restore();

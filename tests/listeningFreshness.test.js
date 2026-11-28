@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { evaluateSyncFreshness, DEFAULT_FRESHNESS_THRESHOLDS, resolveThresholds } = require("../lib/listening/freshness");
+const { Connection, Job } = require("../models/Listening");
+const { collectSyncFreshness, evaluateSyncFreshness, DEFAULT_FRESHNESS_THRESHOLDS, resolveThresholds } = require("../lib/listening/freshness");
 const { parseArgs } = require("../scripts/listeningMetrics");
 
 const BASE_NOW = new Date("2026-11-27T10:00:00Z");
@@ -405,4 +406,72 @@ test("freshness measures resume grace from latest activation window after a mult
   assert.equal(staleResumed.healthy, false);
   assert.ok(staleResumed.alertReasons.includes("stale_last_successful_sync"));
   assert.ok(staleResumed.alertReasons.includes("stale_completed_through"));
+});
+
+test("collectSyncFreshness scopes connection-owned jobs to eligible pilot owners while keeping global job coverage", async (t) => {
+  const freshAt = new Date(BASE_NOW.getTime() - 60_000);
+  const jobQueries = [];
+
+  // 1) Zero eligible connections: only global job types are queried, excluding former-pilot sync/sweep/detect jobs.
+  const connFindSpy = t.mock.method(Connection, "find", () => ({
+    select: () => ({ lean: async () => [] }),
+  }));
+  const jobFindSpy = t.mock.method(Job, "find", (filter) => {
+    jobQueries.push(filter);
+    return {
+      select: () => ({ lean: async () => [] }),
+    };
+  });
+
+  const zeroPilot = await collectSyncFreshness(BASE_NOW, {
+    env: {
+      LASTFM_SYNC_ENABLED: "true",
+      LISTENING_DETECTION_ENABLED: "true",
+      LASTFM_DEEP_SWEEP_ENABLED: "true",
+      LASTFM_DISCOVERY_ENABLED: "true",
+      LASTFM_PILOT_USER_IDS: "current-pilot",
+    },
+  });
+  assert.equal(zeroPilot.healthy, true);
+  assert.deepEqual(jobQueries[0], {
+    status: { $in: ["pending", "running"] },
+    type: { $in: ["cleanup", "reprocess", "discovery"] },
+  });
+  connFindSpy.mock.restore();
+  jobFindSpy.mock.restore();
+
+  // 2) Active and paused pilot connections scope sync/sweep to active owners and detect to active+paused owners.
+  const activeConn = { _id: "656f00000000000000000001", state: "active", connectedAt: freshAt, windows: [], lastSuccessfulSync: freshAt, completedThrough: freshAt };
+  const pausedConn = { _id: "656f00000000000000000002", state: "paused", connectedAt: freshAt, windows: [], lastSuccessfulSync: freshAt, completedThrough: freshAt };
+  let capturedConnFilter = null;
+  let capturedJobFilter = null;
+  t.mock.method(Connection, "find", (filter) => {
+    capturedConnFilter = filter;
+    return { select: () => ({ lean: async () => [activeConn, pausedConn] }) };
+  });
+  t.mock.method(Job, "find", (filter) => {
+    capturedJobFilter = filter;
+    return { select: () => ({ lean: async () => [] }) };
+  });
+
+  const scoped = await collectSyncFreshness(BASE_NOW, {
+    env: {
+      LASTFM_SYNC_ENABLED: "true",
+      LISTENING_DETECTION_ENABLED: "true",
+      LASTFM_DEEP_SWEEP_ENABLED: "true",
+      LASTFM_DISCOVERY_ENABLED: "true",
+      LASTFM_PILOT_USER_IDS: "current-pilot",
+    },
+  });
+  assert.equal(scoped.healthy, true);
+  assert.equal(scoped.activeConnections, 1);
+  assert.deepEqual(capturedConnFilter, { state: { $in: ["active", "paused"] }, userId: { $in: ["current-pilot"] } });
+  assert.deepEqual(capturedJobFilter, {
+    status: { $in: ["pending", "running"] },
+    $or: [
+      { type: { $in: ["cleanup", "reprocess", "discovery"] } },
+      { type: { $in: ["sync", "sweep"] }, "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001"] } },
+      { type: "detect", "payload.connectionId": { $in: ["656f00000000000000000001", "656f00000000000000000001", "656f00000000000000000002", "656f00000000000000000002"] } },
+    ],
+  });
 });

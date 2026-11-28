@@ -84,15 +84,74 @@ test("a successful pass resets the backoff", async () => {
 });
 
 test("a failing schedule scan does not stop the worker", async () => {
+  let now = 0;
   let scheduleCalls = 0;
+  let jobCalls = 0;
   const { run, logs } = harness({
+    clock: () => now,
     schedulers: [async () => { scheduleCalls += 1; if (scheduleCalls === 1) throw Object.assign(new Error("x"), { code: "ECONNRESET" }); }],
-    runWorkerOnce: async () => ({ processed: false }),
-    step: ({ sleeps: seen, stop }) => { if (seen.length === 2) stop(); },
+    runWorkerOnce: async () => {
+      jobCalls += 1;
+      return { processed: false };
+    },
+    step: ({ sleeps: seen, stop }) => {
+      now += seen[seen.length - 1];
+      if (seen.length === 2) stop();
+    },
   });
   await run;
   assert.equal(scheduleCalls, 2);
+  assert.equal(jobCalls, 2);
   assert.match(logs[0], /ECONNRESET/);
+});
+
+test("a persistently failing scheduler backs off independently without blocking sibling schedulers, queued jobs, or freshness checks", async () => {
+  let now = 0;
+  const healthyAt = [];
+  const failedAt = [];
+  const freshnessAt = [];
+  const jobAt = [];
+  let passJobs = 0;
+
+  const { run, sleeps, logs } = harness({
+    clock: () => now,
+    freshnessIntervalMs: 60_000,
+    schedulers: [
+      async () => { healthyAt.push(now); },
+      async () => {
+        failedAt.push(now);
+        if (failedAt.length <= 4) {
+          throw Object.assign(new Error("mongodb://user:secret@host/db err"), { code: "sk_secret_token" });
+        }
+      },
+    ],
+    checkFreshness: async () => {
+      freshnessAt.push(now);
+      return { status: "ok", healthy: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    runWorkerOnce: async () => {
+      jobAt.push(now);
+      passJobs += 1;
+      return { processed: passJobs % 2 === 1 };
+    },
+    step: ({ sleeps: seen, stop }) => {
+      const timeline = [5_000, 15_000, 35_000, 60_000, 75_000, 120_000, 135_000];
+      if (seen.length <= timeline.length) {
+        now = timeline[seen.length - 1];
+      } else {
+        stop();
+      }
+    },
+  });
+
+  await run;
+  assert.deepEqual(failedAt, [0, 5_000, 15_000, 35_000, 75_000, 135_000]);
+  assert.deepEqual(healthyAt, [0, 60_000, 120_000]);
+  assert.deepEqual(freshnessAt, [0, 60_000, 120_000]);
+  assert.equal(jobAt.length, 16);
+  assert.equal(sleeps.every((ms) => ms === 250), true);
+  assert.equal(logs.filter((line) => line.startsWith("Listening worker schedule failed: LISTENING_WORKER_SCHEDULE_FAILED")).length, 4);
+  assert.equal(logs.join("\n").includes("secret"), false);
 });
 
 test("schedule scans run at most once per interval while jobs keep flowing", async () => {
