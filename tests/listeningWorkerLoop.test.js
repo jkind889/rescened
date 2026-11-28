@@ -4,13 +4,22 @@ const test = require("node:test");
 const { main, failureDelay, logDiagnostic, FAILURE_BACKOFF_MS, MAX_FAILURE_BACKOFF_MS, SCHEDULE_INTERVAL_MS } = require("../scripts/listeningWorker");
 
 // Runs the worker loop against fakes; `step` sees each sleep and may stop the loop.
-function harness({ schedulers, runWorkerOnce, step, clock = () => 0 }) {
+function harness({
+  schedulers,
+  runWorkerOnce,
+  step,
+  clock = () => 0,
+  env = { MONGO_URI: "mongodb://127.0.0.1:1/unused" },
+  workerId,
+  freshnessIntervalMs,
+  checkFreshness,
+}) {
   const signals = new EventEmitter();
   const sleeps = [];
   const logs = [];
   let disconnected = false;
   const run = main({
-    env: { MONGO_URI: "mongodb://127.0.0.1:1/unused" },
+    env,
     clock,
     log: (line) => logs.push(line),
     connect: async () => {},
@@ -19,6 +28,9 @@ function harness({ schedulers, runWorkerOnce, step, clock = () => 0 }) {
     schedulers,
     runWorkerOnce,
     signals,
+    workerId,
+    freshnessIntervalMs,
+    checkFreshness,
     sleep: async (ms) => {
       sleeps.push(ms);
       step({ sleeps, stop: () => signals.emit("SIGTERM") });
@@ -145,4 +157,226 @@ test("returned lease-loss failures are visible without logging sensitive fields"
   assert.doesNotMatch(logs.join("\n"), /secret/);
   logDiagnostic({ type: "mongodb://secret", stage: "persist", rows: 3 }, (line) => logs.push(line));
   assert.equal(logs.length, 2);
+});
+
+test("logDiagnostic supports detect/discovery/reprocess/cleanup types and stages while stripping sensitive fields", () => {
+  const logs = [];
+  const validJobId = "0123456789abcdef";
+  const cases = [
+    { type: "detect", stage: "reclaim", status: "pending", errorCode: "job_lease_expired" },
+    { type: "detect", stage: "discover", albums: 25, remainingAlbums: 15, rows: 250, durationMs: 12.4 },
+    { type: "discovery", stage: "reconcile", status: "error", errorCode: "lastfm_timeout", causeCode: "ECONNRESET" },
+    { type: "reprocess", stage: "checkpoint", status: "pending", durationMs: 88.6 },
+    { type: "cleanup", stage: "finalize", status: "done", durationMs: 5.1 },
+  ];
+
+  for (const item of cases) {
+    logDiagnostic({
+      ...item,
+      jobId: validJobId,
+      attempt: 3,
+      workerId: "replica-1",
+      key: "detect:secret-key",
+      username: "secret-listener",
+      userId: "user_secret",
+      message: "mongodb://user:pass@host/db error",
+      MONGO_URI: "mongodb+srv://user:pass@cluster/db",
+      connectionString: "mongodb://secret:pass@localhost:27017/app",
+    }, (line) => logs.push(line));
+  }
+
+  assert.equal(logs.length, cases.length);
+  const parsed = logs.map((line) => {
+    assert.ok(line.startsWith("Listening worker progress: "));
+    return JSON.parse(line.slice("Listening worker progress: ".length));
+  });
+
+  assert.deepEqual(parsed[0], {
+    type: "detect",
+    stage: "reclaim",
+    jobId: validJobId,
+    workerId: "replica-1",
+    status: "pending",
+    errorCode: "job_lease_expired",
+    attempt: 3,
+  });
+  assert.deepEqual(parsed[1], {
+    type: "detect",
+    stage: "discover",
+    jobId: validJobId,
+    workerId: "replica-1",
+    attempt: 3,
+    albums: 25,
+    remainingAlbums: 15,
+    rows: 250,
+    durationMs: 12,
+  });
+  assert.deepEqual(parsed[2], {
+    type: "discovery",
+    stage: "reconcile",
+    jobId: validJobId,
+    workerId: "replica-1",
+    status: "error",
+    errorCode: "lastfm_timeout",
+    causeCode: "ECONNRESET",
+    attempt: 3,
+    leaseLost: false,
+  });
+  assert.deepEqual(parsed[3], {
+    type: "reprocess",
+    stage: "checkpoint",
+    jobId: validJobId,
+    workerId: "replica-1",
+    status: "pending",
+    attempt: 3,
+    durationMs: 89,
+  });
+  assert.deepEqual(parsed[4], {
+    type: "cleanup",
+    stage: "finalize",
+    jobId: validJobId,
+    workerId: "replica-1",
+    status: "done",
+    attempt: 3,
+    durationMs: 5,
+  });
+
+  logDiagnostic({ type: "detect", stage: "finalize", jobId: "not-a-hex-job-id" }, (line) => logs.push(line));
+  assert.equal("jobId" in JSON.parse(logs[5].slice("Listening worker progress: ".length)), false);
+
+  const joined = logs.join("\n");
+  for (const forbidden of [
+    "secret",
+    "username",
+    "userId",
+    "message",
+    "MONGO_URI",
+    "connectionString",
+    "mongodb://",
+    "mongodb+srv://",
+    "\"key\"",
+  ]) {
+    assert.equal(joined.includes(forbidden), false, `diagnostic logs must not include ${forbidden}`);
+  }
+});
+
+test("main passes workerId to runWorkerOnce and logs safe structured job failure metadata without leaking secrets", async () => {
+  const seenWorkerIds = [];
+  let calls = 0;
+  const { run, logs } = harness({
+    env: { MONGO_URI: "mongodb://user:pass@127.0.0.1:1/unused", RAILWAY_REPLICA_ID: "rep-42" },
+    schedulers: [],
+    runWorkerOnce: async ({ workerId }) => {
+      seenWorkerIds.push(workerId);
+      calls += 1;
+      if (calls === 1) {
+        return {
+          processed: true,
+          status: "error",
+          type: "detect",
+          jobId: "abcdef0123456789",
+          attempt: 4,
+          workerId,
+          stage: "reconcile",
+          error: "job_lease_lost",
+          cause: "ECONNRESET",
+          key: "detect:secret-conn",
+          userId: "user_secret",
+          username: "secret-listener",
+          message: "mongodb://user:pass@host/db",
+        };
+      }
+      return { processed: false };
+    },
+    step: ({ stop }) => stop(),
+  });
+
+  await run;
+  assert.equal(seenWorkerIds.length, 2);
+  assert.match(seenWorkerIds[0], /^rep-42-/);
+  const failureLog = logs.find((line) => line.startsWith("Listening worker job failed: "));
+  assert.ok(failureLog);
+  assert.ok(failureLog.startsWith("Listening worker job failed: job_lease_lost "));
+  const meta = JSON.parse(failureLog.slice("Listening worker job failed: job_lease_lost ".length));
+  assert.deepEqual(meta, {
+    type: "detect",
+    jobId: "abcdef0123456789",
+    attempt: 4,
+    workerId: seenWorkerIds[0],
+    stage: "reconcile",
+    errorCode: "job_lease_lost",
+    causeCode: "ECONNRESET",
+  });
+  const joined = logs.join("\n");
+  for (const forbidden of ["secret", "userId", "username", "message", "mongodb://", "detect:"]) {
+    assert.equal(joined.includes(forbidden), false, `failure log must not include ${forbidden}`);
+  }
+});
+
+test("main periodic checkFreshness logs alerts, stays silent on healthy empty scans, and survives errors without failure backoff", async () => {
+  let now = 0;
+  const unhealthyReport = {
+    status: "alert",
+    healthy: false,
+    emptyScanHealthy: false,
+    alertReasons: ["stale_last_successful_sync"],
+  };
+  const alertHarness = harness({
+    clock: () => now,
+    schedulers: [],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => unhealthyReport,
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ stop }) => stop(),
+  });
+  await alertHarness.run;
+  assert.equal(alertHarness.logs.length, 1);
+  assert.equal(alertHarness.logs[0], `Listening worker freshness alert: ${JSON.stringify(unhealthyReport)}`);
+
+  let healthyChecks = 0;
+  const healthyHarness = harness({
+    clock: () => now,
+    schedulers: [],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => {
+      healthyChecks += 1;
+      return { status: "ok", healthy: true, emptyScanHealthy: true, alertReasons: [] };
+    },
+    runWorkerOnce: async () => ({ processed: false }),
+    step: ({ stop }) => stop(),
+  });
+  await healthyHarness.run;
+  assert.equal(healthyChecks, 1);
+  assert.deepEqual(healthyHarness.logs, []);
+
+  now = 0;
+  let passCalls = 0;
+  let freshnessCalls = 0;
+  const throwingHarness = harness({
+    clock: () => now,
+    schedulers: [],
+    freshnessIntervalMs: 1_000,
+    checkFreshness: async () => {
+      freshnessCalls += 1;
+      throw Object.assign(new Error("mongodb://user:secret@host/db unreachable"), { code: "ECONNRESET" });
+    },
+    runWorkerOnce: async () => {
+      passCalls += 1;
+      // Process 1 job on the first call of each pass so healthy sleep is BUSY_DELAY_MS (250ms),
+      // distinguishing normal loop cadence from failure backoff (5000ms+).
+      return { processed: passCalls % 2 === 1 };
+    },
+    step: ({ sleeps, stop }) => {
+      now += 1_000;
+      if (sleeps.length === 2) stop();
+    },
+  });
+  await throwingHarness.run;
+  assert.equal(freshnessCalls, 2);
+  assert.deepEqual(throwingHarness.sleeps, [250, 250]);
+  assert.deepEqual(throwingHarness.logs, [
+    "Listening worker freshness check failed: ECONNRESET",
+    "Listening worker freshness check failed: ECONNRESET",
+  ]);
+  assert.equal(throwingHarness.logs.join("\n").includes("secret"), false);
 });
