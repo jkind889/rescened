@@ -96,6 +96,7 @@ const mappingCaseSchema = new mongoose.Schema({
   normalizationVersion: { type: Number, required: true, enum: [1], default: 1 },
   status: { type: String, required: true, enum: ["pending", "approved", "rejected", "no_catalog_match"], default: "pending" },
   revision: { type: Number, required: true, min: 1, default: 1 },
+  discoveryGeneration: { type: Number, required: true, min: 0, default: 0 },
   encounterCount: { type: Number, required: true, min: 0, default: 0 },
   // Distinct connections with retained unresolved scrobbles, refreshed on each new one. Stores no user IDs.
   listenerCount: { type: Number, required: true, min: 0, default: 0 },
