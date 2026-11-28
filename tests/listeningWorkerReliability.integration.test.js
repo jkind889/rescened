@@ -3392,4 +3392,292 @@ test("listening worker reliability MongoDB integration", { skip: !enabled }, asy
     assert.equal(parsedMetrics.syncFreshness.jobs.terminalDetectionFailures, 1);
     assert.ok(parsedMetrics.syncFreshness.alertReasons.includes("terminal_detection_failures"));
   });
+
+  await t.test("Scenario O: external ping waits for durable post-activation sync+cursor proof while keeping local grace and mixed pilots green", async () => {
+    const fakeUuid = "00000000-0000-4000-8000-000000000000";
+    const fakePingUrl = `https://hc-ping.com/${fakeUuid}`;
+    const expectedDbName = mongoose.connection.name;
+    const { collectSyncFreshness } = require("../lib/listening/freshness");
+
+    async function runWorkerHarness(opts) {
+      await mongoose.disconnect();
+      const signals = new EventEmitter();
+      const logs = [];
+      const sleeps = [];
+      try {
+        await workerMain({
+          signals,
+          schedulers: [],
+          freshnessIntervalMs: 5 * MINUTE,
+          log: (line) => logs.push(line),
+          ...opts,
+          sleep: async (ms) => {
+            sleeps.push(ms);
+            if (opts.onSleep) {
+              await opts.onSleep({ sleeps, stop: () => signals.emit("SIGTERM") });
+            } else {
+              signals.emit("SIGTERM");
+            }
+          },
+        });
+      } finally {
+        if (mongoose.connection.readyState !== 1) {
+          await mongoose.connect(replSetUriWithDb);
+        }
+      }
+      return { logs, sleeps };
+    }
+
+    // 1) Pre-first-sync suppresses startup ping, then recovers on next tick after a real 0-track empty scan completes.
+    await reset();
+    const baseMs = Date.now();
+    const connNew = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(baseMs - 60_000),
+      windows: [{ start: new Date(baseMs - 60_000), end: null }],
+      lastSuccessfulSync: null,
+      completedThrough: null,
+      nextSyncAt: new Date(baseMs - 5_000),
+    });
+    await enqueueJob("sync", `sync:${connNew._id}`, { connectionId: String(connNew._id), connectionRevision: 1 }, { runAt: new Date(baseMs - 5_000) });
+
+    let simClockMs = baseMs;
+    const preFirstPings = [];
+    const preFirstRun = await runWorkerHarness({
+      clock: () => simClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: (args) => runWorkerOnce({ ...args, provider: emptyProvider(), ownerExists: async () => true }),
+      fetch: async () => {
+        preFirstPings.push(simClockMs);
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        if (sleeps.length === 1) {
+          simClockMs = baseMs + 5 * MINUTE;
+        } else {
+          stop();
+        }
+      },
+    });
+    assert.deepEqual(preFirstPings, [baseMs + 5 * MINUTE]);
+    assert.equal(preFirstRun.logs.some((l) => l.includes("Listening worker healthcheck suppressed: no_verified_synced_connection")), true);
+    assert.equal(preFirstRun.logs.some((l) => l.includes("Listening worker freshness alert:")), false);
+    assert.equal(preFirstRun.logs.join("\n").includes(fakeUuid), false);
+
+    // 2) Never-synced-only never sends an external success ping even as local metrics still honor initial grace.
+    await reset();
+    const neverMs = Date.now();
+    await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(neverMs - 60_000),
+      windows: [{ start: new Date(neverMs - 60_000), end: null }],
+      lastSuccessfulSync: null,
+      completedThrough: null,
+      nextSyncAt: new Date(neverMs + 10 * MINUTE),
+    });
+    const localMetricsGrace = await collectSyncFreshness(new Date(neverMs + 5 * MINUTE), {
+      env: { ...FULL_ENV, HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName },
+      requireScope: true,
+    });
+    assert.equal(localMetricsGrace.healthy, true);
+    assert.equal(localMetricsGrace.scopeValid, true);
+    assert.equal(localMetricsGrace.verifiedSyncedConnections, 0);
+
+    let neverClockMs = neverMs;
+    let neverPings = 0;
+    await runWorkerHarness({
+      clock: () => neverClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: async () => ({ processed: false }),
+      fetch: async () => {
+        neverPings += 1;
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        if (sleeps.length === 1) neverClockMs = neverMs + 5 * MINUTE;
+        else if (sleeps.length === 2) neverClockMs = neverMs + 10 * MINUTE;
+        else if (sleeps.length === 3) neverClockMs = neverMs + 35 * MINUTE;
+        else stop();
+      },
+    });
+    assert.equal(neverPings, 0);
+
+    // 3) Pre-resume cursor suppresses startup ping, then recovers after empty scan advances completedThrough & lastSuccessfulSync.
+    await reset();
+    const resumeMs = Date.now();
+    const connResumed = await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(resumeMs - 3 * DAY),
+      windows: [
+        { start: new Date(resumeMs - 3 * DAY), end: new Date(resumeMs - 2 * DAY) },
+        { start: new Date(resumeMs - 60_000), end: null },
+      ],
+      lastSuccessfulSync: new Date(resumeMs - 2 * DAY),
+      completedThrough: new Date(resumeMs - 2 * DAY),
+      nextSyncAt: new Date(resumeMs - 5_000),
+    });
+    await enqueueJob("sync", `sync:${connResumed._id}`, { connectionId: String(connResumed._id), connectionRevision: 1 }, { runAt: new Date(resumeMs - 5_000) });
+
+    let resumeClockMs = resumeMs;
+    const resumePings = [];
+    const resumeRun = await runWorkerHarness({
+      clock: () => resumeClockMs,
+      env: {
+        ...FULL_ENV,
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: (args) => runWorkerOnce({ ...args, provider: emptyProvider(), ownerExists: async () => true }),
+      fetch: async () => {
+        resumePings.push(resumeClockMs);
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+      onSleep: async ({ sleeps, stop }) => {
+        if (sleeps.length === 1) {
+          resumeClockMs = resumeMs + 5 * MINUTE;
+        } else {
+          stop();
+        }
+      },
+    });
+    assert.deepEqual(resumePings, [resumeMs + 5 * MINUTE]);
+    assert.equal(resumeRun.logs.some((l) => l.includes("Listening worker healthcheck suppressed: no_verified_synced_connection")), true);
+    assert.equal(resumeRun.logs.some((l) => l.includes("Listening worker freshness alert:")), false);
+
+    // 4) Established healthy pilot + newly added unsynced pilot within grace keeps external green pings active.
+    await reset();
+    const mixMs = Date.now();
+    await Connection.create({
+      userId: "user-1",
+      username: "established-listener",
+      usernameKey: "established-listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(mixMs - DAY),
+      windows: [{ start: new Date(mixMs - DAY), end: null }],
+      lastSuccessfulSync: new Date(mixMs - 60_000),
+      completedThrough: new Date(mixMs - 60_000),
+      nextSyncAt: new Date(mixMs + 10 * MINUTE),
+    });
+    await Connection.create({
+      userId: "user-2",
+      username: "new-listener",
+      usernameKey: "new-listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(mixMs - 60_000),
+      windows: [{ start: new Date(mixMs - 60_000), end: null }],
+      lastSuccessfulSync: null,
+      completedThrough: null,
+      nextSyncAt: new Date(mixMs + 10 * MINUTE),
+    });
+
+    const mixPings = [];
+    await runWorkerHarness({
+      clock: () => mixMs,
+      env: {
+        ...FULL_ENV,
+        LASTFM_PILOT_USER_IDS: "user-1,user-2",
+        MONGO_URI: replSetUriWithDb,
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      runWorkerOnce: async () => ({ processed: false }),
+      fetch: async () => {
+        mixPings.push(mixMs);
+        return { ok: true, status: 200, body: { cancel: async () => {} } };
+      },
+    });
+    assert.deepEqual(mixPings, [mixMs]);
+
+    // 5) Unmodified spawned node scripts/listeningWorker.js withholds external ping when only a never-synced pilot exists.
+    await reset();
+    const spawnMs = Date.now();
+    await Connection.create({
+      userId: "user-1",
+      username: "listener",
+      usernameKey: "listener",
+      state: "active",
+      revision: 1,
+      connectedAt: new Date(spawnMs - 60_000),
+      windows: [{ start: new Date(spawnMs - 60_000), end: null }],
+      lastSuccessfulSync: null,
+      completedThrough: null,
+      nextSyncAt: new Date(spawnMs + 10 * MINUTE),
+    });
+    const workerScript = path.join(ROOT, "scripts", "listeningWorker.js");
+    const child = spawn(process.execPath, [workerScript], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        MONGO_URI: replSetUriWithDb,
+        ...FULL_ENV,
+        LASTFM_DISCOVERY_ENABLED: "false",
+        LASTFM_DEEP_SWEEP_ENABLED: "false",
+        HEALTHCHECKS_PING_URL: fakePingUrl,
+        HEALTHCHECKS_EXPECTED_DB_NAME: expectedDbName,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    const exitPromise = new Promise((resolve) => {
+      child.on("close", (code, signal) => resolve({ code, signal }));
+    });
+    try {
+      const deadline = Date.now() + 15_000;
+      let suppressed = false;
+      while (Date.now() < deadline) {
+        if (stderr.includes("Listening worker healthcheck suppressed: no_verified_synced_connection")) {
+          suppressed = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal(suppressed, true, `spawned worker did not suppress pre-first-sync healthcheck; stderr=${stderr}`);
+      assert.equal(stderr.includes("Listening worker freshness alert:"), false);
+      assert.equal(stderr.includes("Listening worker healthcheck ping failed:"), false);
+      assert.equal(stderr.includes(fakeUuid), false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+    }
+    const exit = await Promise.race([
+      exitPromise,
+      new Promise((_, reject) => setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        reject(new Error("spawned worker did not exit after SIGTERM"));
+      }, 5_000)),
+    ]);
+    if (process.platform === "win32") {
+      assert.ok((exit.code === 0 && exit.signal === null) || exit.signal === "SIGTERM", `unexpected exit: ${JSON.stringify(exit)}`);
+    } else {
+      assert.equal(exit.code, 0);
+      assert.equal(exit.signal, null);
+    }
+  });
 });

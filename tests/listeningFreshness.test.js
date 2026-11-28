@@ -654,3 +654,72 @@ test("fail-closed scope matrix rejects missing DB name, wrong DB, missing flags,
     assert.equal(serialized.includes("secret_actual_db"), false, c.name);
   }
 });
+
+test("verifiedSyncedConnections tracks per-connection post-activation sync+cursor proof without changing local grace", () => {
+  const daysAgo = new Date(BASE_NOW.getTime() - 3 * 86_400_000);
+  const pausedAt = new Date(BASE_NOW.getTime() - 2 * 86_400_000);
+  const resumedAt = new Date(BASE_NOW.getTime() - 120_000);
+  const freshAt = new Date(BASE_NOW.getTime() - 60_000);
+
+  // 1) Never-synced within grace stays locally healthy, but has 0 verified synced connections.
+  const neverSynced = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{ connectedAt: resumedAt, lastSuccessfulSync: null, completedThrough: null }],
+    jobs: [],
+  });
+  assert.equal(neverSynced.healthy, true);
+  assert.equal(neverSynced.verifiedSyncedConnections, 0);
+
+  // 2) Newly resumed within grace keeps pre-pause timestamps -> locally healthy, 0 verified synced connections.
+  const newlyResumed = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{
+      connectedAt: daysAgo,
+      windows: [{ start: daysAgo, end: pausedAt }, { start: resumedAt, end: null }],
+      lastSuccessfulSync: pausedAt,
+      completedThrough: pausedAt,
+    }],
+    jobs: [],
+  });
+  assert.equal(newlyResumed.healthy, true);
+  assert.equal(newlyResumed.verifiedSyncedConnections, 0);
+
+  // 3) Split proof across two connections (fresh sync on A, fresh cursor on B) does NOT satisfy verifiedSyncedConnections.
+  const splitProof = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [
+      { connectedAt: resumedAt, lastSuccessfulSync: freshAt, completedThrough: null },
+      { connectedAt: resumedAt, lastSuccessfulSync: null, completedThrough: freshAt },
+    ],
+    jobs: [],
+  });
+  assert.equal(splitProof.healthy, true);
+  assert.equal(splitProof.verifiedSyncedConnections, 0);
+
+  // 4) Established healthy pilot + newly added/resumed pilot within grace -> locally healthy AND verifiedSyncedConnections = 1.
+  const mixed = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [
+      { connectedAt: daysAgo, windows: [{ start: daysAgo, end: null }], lastSuccessfulSync: freshAt, completedThrough: freshAt },
+      { connectedAt: resumedAt, windows: [{ start: resumedAt, end: null }], lastSuccessfulSync: null, completedThrough: null },
+    ],
+    jobs: [],
+  });
+  assert.equal(mixed.healthy, true);
+  assert.equal(mixed.activeConnections, 2);
+  assert.equal(mixed.verifiedSyncedConnections, 1);
+
+  // 5) Completed empty scan (0 new plays) advancing both fields at/after latest activation counts as verified.
+  const emptyScanVerified = evaluateSyncFreshness({
+    now: BASE_NOW,
+    connections: [{
+      connectedAt: daysAgo,
+      windows: [{ start: daysAgo, end: pausedAt }, { start: resumedAt, end: null }],
+      lastSuccessfulSync: freshAt,
+      completedThrough: freshAt,
+    }],
+    jobs: [],
+  });
+  assert.equal(emptyScanVerified.healthy, true);
+  assert.equal(emptyScanVerified.verifiedSyncedConnections, 1);
+});

@@ -154,6 +154,10 @@ async function main(options = {}) {
         log("Listening worker healthcheck suppressed: scope_not_verified");
         return;
       }
+      if (!(Number(freshness.verifiedSyncedConnections) >= 1)) {
+        log("Listening worker healthcheck suppressed: no_verified_synced_connection");
+        return;
+      }
       const loopReasons = loopHealthReasons();
       if (loopReasons.length > 0) {
         log(`Listening worker healthcheck suppressed: ${JSON.stringify({ reasons: loopReasons })}`);

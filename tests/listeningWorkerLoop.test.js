@@ -656,7 +656,7 @@ test("healthcheck stays disabled when unset and fails closed without leaking inv
 
   const disabled = harness({
     schedulers: [],
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       fetchCalls += 1;
       return { ok: true, status: 200 };
@@ -674,7 +674,7 @@ test("healthcheck stays disabled when unset and fails closed without leaking inv
       HEALTHCHECKS_PING_URL: `http://hc-ping.com/${secretToken}`,
     },
     schedulers: [],
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       fetchCalls += 1;
       return { ok: true, status: 200 };
@@ -705,7 +705,7 @@ test("healthcheck pings empty-body POST only on due 5-min ticks when healthy and
     freshnessIntervalMs: 5 * 60_000,
     checkFreshness: async (at, opts) => {
       freshnessCalls.push({ at: at.getTime(), requireScope: opts?.requireScope });
-      return { status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] };
+      return { status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] };
     },
     fetch: async (url, init) => {
       pings.push({ now, url, method: init.method, hasBody: "body" in init });
@@ -749,7 +749,7 @@ test("healthcheck suppresses Nov 27 retry-only failure loop across idle sleeps a
     },
     schedulers: [],
     freshnessIntervalMs: 5 * 60_000,
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       pings.push(now);
       return { ok: true, status: 200, body: { cancel: async () => {} } };
@@ -796,7 +796,7 @@ test("healthcheck tolerates a single transient job error and isolates network ou
     },
     schedulers: [],
     freshnessIntervalMs: 5 * 60_000,
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       pingAttempt += 1;
       if (pingAttempt === 1) {
@@ -853,7 +853,7 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
     env: { MONGO_URI: "mongodb://127.0.0.1:1/unused", HEALTHCHECKS_PING_URL: fakePingUrl },
     schedulers: [],
     freshnessIntervalMs: 15,
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, emptyScanHealthy: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: async () => {
       hangPings += 1;
       return { ok: true, status: 200, body: { cancel: async () => {} } };
@@ -875,7 +875,7 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
   await hang.run;
   assert.equal(hangPings, 1);
 
-  // 2) Unverified scope fails closed; persistent scheduler failure (>= 2) withholds ping until recovered.
+  // 2) Unverified scope or zero verified synced connections fails closed; persistent scheduler failure (>= 2) withholds ping until recovered.
   let now = 0;
   let tick = 0;
   let schedulerShouldFail = true;
@@ -889,8 +889,9 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
     freshnessIntervalMs: 5 * 60_000,
     checkFreshness: async () => {
       tick += 1;
-      if (tick === 1) return { status: "ok", healthy: true, scopeValid: false, alertReasons: [] };
-      return { status: "ok", healthy: true, scopeValid: true, alertReasons: [] };
+      if (tick === 1) return { status: "ok", healthy: true, scopeValid: false, verifiedSyncedConnections: 1, alertReasons: [] };
+      if (tick === 2) return { status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 0, alertReasons: [] };
+      return { status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, alertReasons: [] };
     },
     fetch: async () => {
       recoveredPings.push(now);
@@ -899,12 +900,14 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
     runWorkerOnce: async () => ({ processed: false }),
     step: ({ sleeps, stop }) => {
       if (sleeps.length === 1) {
-        now = 5 * 60_000; // tick 2: scheduler failure #2 -> withheld
+        now = 5 * 60_000; // tick 2: verifiedSyncedConnections === 0 -> withheld (no_verified_synced_connection)
       } else if (sleeps.length === 2) {
-        schedulerShouldFail = false;
-        now = 10 * 60_000; // scheduler recovers, then end-of-pass / next pass pings
+        now = 10 * 60_000; // tick 3: verifiedSyncedConnections === 1, scheduler failure >= 2 -> withheld (scheduler_failures)
       } else if (sleeps.length === 3) {
-        now = 15 * 60_000;
+        schedulerShouldFail = false;
+        now = 15 * 60_000; // scheduler recovers -> ping sent
+      } else if (sleeps.length === 4) {
+        now = 20 * 60_000;
       } else {
         stop();
       }
@@ -912,8 +915,10 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
   });
   await scoped.run;
   assert.equal(scoped.logs.some((l) => l.includes("scope_not_verified")), true);
+  assert.equal(scoped.logs.some((l) => l.includes("no_verified_synced_connection")), true);
   assert.equal(scoped.logs.some((l) => l.includes('"scheduler_failures"')), true);
-  assert.deepEqual(recoveredPings, [10 * 60_000, 15 * 60_000]);
+  assert.equal(scoped.logs.some((l) => l.includes("Listening worker freshness alert:")), false);
+  assert.deepEqual(recoveredPings, [15 * 60_000, 20 * 60_000]);
 
   // 3) SIGTERM during an in-flight slow Healthchecks HTTP request aborts it cleanly without waiting for timeout.
   const abortSignals = new EventEmitter();
@@ -924,7 +929,7 @@ test("hard hang inside worker pass sends zero pings, and unverified scope or sch
     schedulers: [],
     freshnessIntervalMs: 5 * 60_000,
     healthchecksTimeoutMs: 10_000,
-    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, alertReasons: [] }),
+    checkFreshness: async () => ({ status: "ok", healthy: true, scopeValid: true, verifiedSyncedConnections: 1, emptyScanHealthy: true, alertReasons: [] }),
     fetch: (_url, init) => new Promise((_resolve, reject) => {
       init.signal.addEventListener("abort", () => {
         fetchAbortedOnShutdown = true;
