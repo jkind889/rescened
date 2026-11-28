@@ -155,6 +155,13 @@ const jobSchema = new mongoose.Schema({
   leaseToken: { type: String, default: "" },
   leaseOwner: { type: String, default: "" },
   attempts: { type: Number, required: true, min: 0, default: 0 },
+  consecutiveFailures: { type: Number, required: true, min: 0, default: 0 },
+  terminalError: { type: Boolean, required: true, default: false },
+  requestGeneration: { type: Number, required: true, min: 0, default: 0 },
+  rerunRequested: { type: Boolean, required: true, default: false },
+  rerunPayload: { type: mongoose.Schema.Types.Mixed, default: null },
+  rerunRunAt: { type: Date, default: null },
+  rerunResetBackoff: { type: Boolean, required: true, default: false },
   progress: { type: mongoose.Schema.Types.Mixed, default: {} },
   error: { type: String, default: "" },
 }, { timestamps: true });

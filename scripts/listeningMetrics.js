@@ -78,7 +78,7 @@ async function collectMetrics(now = new Date(), options = {}) {
     expiredLeases: await Job.countDocuments({ status: "running", leaseUntil: { $lt: now } }),
     providerErrors: await Connection.countDocuments({ "error.code": { $exists: true, $nin: [null, ""] } }),
     throttledJobs: await Job.countDocuments({ status: "pending", error: /budget|throttl|rate_limit/i }),
-    syncFreshness: await collectSyncFreshness(now, { thresholds: options?.thresholds }),
+    syncFreshness: await collectSyncFreshness(now, { env: options?.env || process.env, thresholds: options?.thresholds }),
   };
 }
 

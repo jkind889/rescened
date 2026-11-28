@@ -21,9 +21,9 @@ const ALLOWED_DIAGNOSTIC_STATUSES = new Set(["ok", "pending", "done", "error"]);
 const DIAGNOSTIC_COUNTERS = ["attempt", "page", "rows", "inserted", "existing", "conflicts", "skipped", "albums", "remainingAlbums", "updated", "held", "removed", "published", "durationMs"];
 const SAFE_JOB_ID = /^[a-f0-9]{8,64}$/u;
 
-// Codes and error class names only: messages can carry connection strings.
+// Codes and error class names only, checked against the safe code allowlist.
 function errorCode(error, fallback) {
-  return String(error?.code || error?.name || fallback);
+  return sanitizeErrorCode(error?.code || error?.name, fallback);
 }
 
 function failureDelay(consecutiveFailures) {
@@ -60,7 +60,7 @@ async function main(options = {}) {
   const signals = options.signals || process;
   const workerId = sanitizeWorkerId(options.workerId || defaultWorkerId(env));
   const freshnessIntervalMs = Number.isFinite(options.freshnessIntervalMs) ? options.freshnessIntervalMs : FRESHNESS_CHECK_INTERVAL_MS;
-  const checkFreshness = options.checkFreshness || (async (nowDate) => (mongoose.connection.readyState === 1 ? collectSyncFreshness(nowDate) : null));
+  const checkFreshness = options.checkFreshness || (async (nowDate) => (mongoose.connection.readyState === 1 ? collectSyncFreshness(nowDate, { env }) : null));
 
   const uri = env.MONGO_URI;
   if (!uri) throw Object.assign(new Error("MONGO_URI is required"), { code: "MONGO_URI_REQUIRED" });
@@ -84,6 +84,20 @@ async function main(options = {}) {
   let lastScheduledAt = -Infinity;
   let lastFreshnessCheckAt = -Infinity;
   let consecutiveFailures = 0;
+
+  async function maybeCheckFreshness() {
+    if (stopping || !(freshnessIntervalMs > 0) || clock() - lastFreshnessCheckAt < freshnessIntervalMs) return;
+    lastFreshnessCheckAt = clock();
+    try {
+      const freshness = await checkFreshness(new Date(clock()));
+      if (freshness && freshness.healthy === false) {
+        log(`Listening worker freshness alert: ${JSON.stringify(freshness)}`);
+      }
+    } catch (error) {
+      log(`Listening worker freshness check failed: ${errorCode(error, "LISTENING_FRESHNESS_FAILED")}`);
+    }
+  }
+
   try {
     while (!stopping) {
       let processed = 0;
@@ -93,11 +107,12 @@ async function main(options = {}) {
       try {
         for (; processed < JOBS_PER_PASS && !stopping; processed += 1) {
           // Check between jobs, not only after 100 jobs. A continuous backlog
-          // must not stop newly due regular syncs from entering the queue.
+          // must not stop newly due regular syncs or freshness checks from running on time.
           if (clock() - lastScheduledAt >= SCHEDULE_INTERVAL_MS) {
             for (const schedule of schedulers) await schedule({ env });
             lastScheduledAt = clock();
           }
+          await maybeCheckFreshness();
           const result = await runOnce({ env, workerId, diagnostics: (event) => logDiagnostic(event, log) });
           if (result.status === "error") {
             const failureMeta = {
@@ -105,7 +120,7 @@ async function main(options = {}) {
               jobId: typeof result.jobId === "string" && SAFE_JOB_ID.test(result.jobId) ? result.jobId : undefined,
               attempt: Number.isFinite(result.attempt) && result.attempt >= 0 ? Math.round(result.attempt) : undefined,
               workerId: sanitizeWorkerId(result.workerId || workerId),
-              stage: typeof result.stage === "string" ? sanitizeErrorCode(result.stage, "job") : undefined,
+              stage: typeof result.stage === "string" && ALLOWED_DIAGNOSTIC_STAGES.has(result.stage) ? result.stage : "job",
               errorCode: result.error === "job_lease_lost" ? "job_lease_lost" : sanitizeErrorCode(result.error, "listening_job_failed"),
               ...(result.cause ? { causeCode: sanitizeErrorCode(result.cause) } : {}),
             };
@@ -114,17 +129,7 @@ async function main(options = {}) {
           if (!result.processed) break;
         }
         consecutiveFailures = 0;
-        if (!stopping && freshnessIntervalMs > 0 && clock() - lastFreshnessCheckAt >= freshnessIntervalMs) {
-          lastFreshnessCheckAt = clock();
-          try {
-            const freshness = await checkFreshness(new Date(clock()));
-            if (freshness && freshness.healthy === false) {
-              log(`Listening worker freshness alert: ${JSON.stringify(freshness)}`);
-            }
-          } catch (error) {
-            log(`Listening worker freshness check failed: ${errorCode(error, "LISTENING_FRESHNESS_FAILED")}`);
-          }
-        }
+        await maybeCheckFreshness();
       } catch (error) {
         consecutiveFailures += 1;
         const delay = failureDelay(consecutiveFailures);
