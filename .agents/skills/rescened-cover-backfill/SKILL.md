@@ -14,7 +14,7 @@ turn this workflow into an overwrite or a direct database patch.
 
 ## Maintained sources
 
-Read the [catalog bootstrap section](../../../README.md#catalog-bootstrap) and
+Read the [catalog bootstrap section](../../../docs/APP_REFERENCE.md#catalog-bootstrap) and
 the current [cover backfill CLI](../../../scripts/backfillMissingAlbumCovers.js)
 before operating the workflow. The script is authoritative for current flags,
 report fields, reason codes, and optimistic write guards. The focused
