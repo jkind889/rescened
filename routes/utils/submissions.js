@@ -35,7 +35,6 @@ const SOURCE_TYPES = new Set([
   "other",
 ]);
 const ACTIVE_STATUSES = ["pending", "needs_changes"];
-const SUBMISSION_TYPES = ["new_album", "catalog_correction", "genre_suggestion"];
 const CORRECTION_FIELD_GROUPS = ["title", "artists", "artistLinks", "releaseType", "releaseDate", "label", "cover", "tracks", "externalReferences"];
 const APPROVAL_PUBLICATION_TYPES = ["catalog_created", "catalog_linked", "catalog_corrected", "genres_updated"];
 const PUBLIC_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -997,7 +996,6 @@ module.exports = {
   CORRECTION_FIELD_GROUPS,
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
-  SUBMISSION_TYPES,
   SubmissionValidationError,
   approvedCursorFilter,
   assertCreditIdentities,

@@ -39,7 +39,6 @@ const MODERATION_ACTIONS = [
 ];
 const SUBMISSION_TYPES = ["new_album", "catalog_correction", "genre_suggestion"];
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const CORRECTION_FIELDS = ["title", "artists", "artistLinks", "releaseType", "releaseDate", "label", "cover", "tracks", "externalReferences"];
 
 function isHttpsUrl(value) {
   if (!value) return true;

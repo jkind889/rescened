@@ -22,13 +22,6 @@ function getViewerId(req) {
   try { return getAuth(req).userId || ""; } catch { return ""; }
 }
 
-function ensureAuthenticated(req, res, next) {
-  const userId = getViewerId(req);
-  if (!userId) return res.status(401).json({ error: "Unauthorized" });
-  req.userId = userId;
-  next();
-}
-
 function limit(value) {
   const parsed = Number.parseInt(value, 10);
   return Math.min(Number.isFinite(parsed) && parsed > 0 ? parsed : PAGE_LIMIT, MAX_PAGE_LIMIT);

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import { useLocation } from "react-router-dom";
-import { API_BASE_URL } from "../config/api.js";
 import {
   formatLastfmDate,
   lastfmUrl,
