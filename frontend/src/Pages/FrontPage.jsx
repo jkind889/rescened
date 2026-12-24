@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth, useUser } from "@clerk/react";
 import { Link } from "react-router-dom";
 import {
@@ -75,11 +75,11 @@ export function FrontPage() {
     const { isLoaded, isSignedIn } = useUser();
     const { signals, status } = useCircleSignals(isLoaded && isSignedIn);
     const isLoading = !isLoaded || status === "loading";
-    const reference = uniqueAlbums([
+    const reference = useMemo(() => uniqueAlbums([
         ...signals.popular,
         ...signals.reviews,
         ...signals.listens,
-    ]).length;
+    ]).length, [signals.popular, signals.reviews, signals.listens]);
 
     return (
         <div className="home-page home-page-open">

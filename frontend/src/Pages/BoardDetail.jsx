@@ -1,8 +1,7 @@
 import { API_BASE_URL } from "../config/api";
-import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "@clerk/react";
-import BoardListens from "../Components/BoardListens";
 import BoardItemNote from "../Components/BoardItemNote";
 import { BOARD_NOTE_LIMIT, normalizeBoardNote, boardNoteLength } from "../features/boards/boardNoteText";
 import { getApiErrorMessage } from "../utils/apiErrors";
@@ -15,6 +14,9 @@ import "../features/boards/boards.css";
 import Cover from "../Components/Cover";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import LazyChunkBoundary from "../Components/LazyChunkBoundary";
+
+const BoardListens = lazy(() => import("../Components/BoardListens"));
 
 const MAX_DESCRIPTION_LENGTH = 500;
 const UNSAVED_ORDER_HINT = "Save or discard your new order first";
@@ -792,14 +794,39 @@ export function BoardDetail() {
           <button type="button" className="is-primary" onClick={saveOrder} disabled={isBoardBusy}>{isSavingOrder ? "Saving…" : "Save order"}</button>
         </div>
       )}
-      {selectedAlbum && <BoardListens
-        key={`${userId || "owner"}:${board.boardId}:${selectedAlbum.albumId}`}
-        album={selectedAlbum}
-        boardId={board.boardId}
-        userId={userId}
-        onClose={() => setSelectedAlbum(null)}
-        onChanged={() => fetchBoard(true)}
-      />}
+      {selectedAlbum && (
+        <LazyChunkBoundary
+          key={`${userId || "owner"}:${board.boardId}:${selectedAlbum.albumId}`}
+          fallback={(
+            <div className="review-modal-backdrop">
+              <div className="review-modal board-listens-modal" role="dialog" aria-modal="true" aria-label={`Loading listens for ${selectedAlbum.title}`}>
+                <button className="review-modal-close" type="button" aria-label="Close listening dates" onClick={() => setSelectedAlbum(null)}>×</button>
+                <h2>Listens · {selectedAlbum.title}</h2>
+                <p role="status">Loading listening dates…</p>
+              </div>
+            </div>
+          )}
+          errorFallback={(
+            <div className="review-modal-backdrop">
+              <div className="review-modal board-listens-modal" role="dialog" aria-modal="true" aria-label={`Could not load listens for ${selectedAlbum.title}`}>
+                <button className="review-modal-close" type="button" aria-label="Close listening dates" onClick={() => setSelectedAlbum(null)}>×</button>
+                <h2>Listens · {selectedAlbum.title}</h2>
+                <p role="alert">Couldn&apos;t load listening dates.</p>
+                <button type="button" onClick={() => window.location.reload()}>Reload</button>
+              </div>
+            </div>
+          )}
+        >
+          <BoardListens
+            key={`${userId || "owner"}:${board.boardId}:${selectedAlbum.albumId}`}
+            album={selectedAlbum}
+            boardId={board.boardId}
+            userId={userId}
+            onClose={() => setSelectedAlbum(null)}
+            onChanged={() => fetchBoard(true)}
+          />
+        </LazyChunkBoundary>
+      )}
     </section>
   );
 }

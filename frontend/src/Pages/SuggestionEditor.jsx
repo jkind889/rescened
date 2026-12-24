@@ -1,9 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import SuggestionForm from "../Components/Community/SuggestionForm";
-import CorrectionForm from "../Components/Community/CorrectionForm";
-import GenreSuggestionForm from "../Components/Community/GenreSuggestionForm";
 import { API_BASE_URL } from "../config/api";
 import {
   communityErrorFrom,
@@ -11,6 +8,11 @@ import {
   requestCommunityJson,
 } from "../features/community/community";
 import { clearDraft, suggestionDraftKey } from "../features/community/drafts.js";
+import LazyChunkBoundary from "../Components/LazyChunkBoundary.jsx";
+
+const SuggestionForm = lazy(() => import("../Components/Community/SuggestionForm"));
+const CorrectionForm = lazy(() => import("../Components/Community/CorrectionForm"));
+const GenreSuggestionForm = lazy(() => import("../Components/Community/GenreSuggestionForm"));
 
 function EditorError({ error, onRetry = null }) {
   if (!error) {
@@ -312,46 +314,52 @@ export function SuggestionEditor({ mode = "create" }) {
         ) : null}
 
         {loadStatus === "ready" && !revisionBlocked && genreFlow && !genresUnavailable ? (
-          <GenreSuggestionForm
-            key={`${submission?.submissionId || albumId}-${submission?.currentRevision || 0}`}
-            album={genreAlbum}
-            currentGenres={genreAlbum.genres}
-            initialChanges={isRevision ? submission.genreChanges : null}
-            onSubmit={submitSuggestion}
-            submitLabel={isRevision ? "Submit revised genres" : "Send for review"}
-            submittingLabel={isRevision ? "Submitting revision…" : "Sending suggestion…"}
-            isSubmitting={mutationStatus === "loading"}
-            error={mutationError}
-          />
+          <LazyChunkBoundary key={`genre:${submission?.submissionId || albumId || "new"}`} fallback={<div className="community-loading" role="status"><p>Loading editor…</p></div>}>
+            <GenreSuggestionForm
+              key={`${submission?.submissionId || albumId}-${submission?.currentRevision || 0}`}
+              album={genreAlbum}
+              currentGenres={genreAlbum.genres}
+              initialChanges={isRevision ? submission.genreChanges : null}
+              onSubmit={submitSuggestion}
+              submitLabel={isRevision ? "Submit revised genres" : "Send for review"}
+              submittingLabel={isRevision ? "Submitting revision…" : "Sending suggestion…"}
+              isSubmitting={mutationStatus === "loading"}
+              error={mutationError}
+            />
+          </LazyChunkBoundary>
         ) : null}
 
-        {loadStatus === "ready" && !revisionBlocked && !genreFlow ? (correctionFlow ? (
-          <CorrectionForm
-            getToken={getToken}
-            key={`${submission?.submissionId || albumId || "correction"}-${submission?.currentRevision || 1}-${draftKey}`}
-            initialValue={submission}
-            draftKey={draftKey}
-            onSubmit={submitSuggestion}
-            submitLabel={isRevision ? "Submit corrected patch" : "Send correction for review"}
-            submittingLabel={isRevision ? "Submitting correction…" : "Sending correction…"}
-            isSubmitting={mutationStatus === "loading"}
-            error={mutationError}
-            formId={isRevision ? "community-correction-revision-form" : "community-correction-form"}
-          />
-        ) : (
-          <SuggestionForm
-            getToken={getToken}
-            key={`${isRevision ? `${submission?.submissionId}-${submission?.currentRevision}` : externalMbid || "create"}-${draftKey}`}
-            initialValue={submission}
-            draftKey={draftKey}
-            onSubmit={submitSuggestion}
-            submitLabel={isRevision ? "Submit revised record" : "Send for review"}
-            submittingLabel={isRevision ? "Submitting revision…" : "Sending suggestion…"}
-            isSubmitting={mutationStatus === "loading"}
-            error={mutationError}
-            formId={isRevision ? "community-revision-form" : "community-create-form"}
-          />
-        )) : null}
+        {loadStatus === "ready" && !revisionBlocked && !genreFlow ? (
+          <LazyChunkBoundary key={`editor:${correctionFlow ? "correction" : "suggestion"}:${submission?.submissionId || albumId || "new"}`} fallback={<div className="community-loading" role="status"><p>Loading editor…</p></div>}>
+            {correctionFlow ? (
+              <CorrectionForm
+                getToken={getToken}
+                key={`${submission?.submissionId || albumId || "correction"}-${submission?.currentRevision || 1}-${draftKey}`}
+                initialValue={submission}
+                draftKey={draftKey}
+                onSubmit={submitSuggestion}
+                submitLabel={isRevision ? "Submit corrected patch" : "Send correction for review"}
+                submittingLabel={isRevision ? "Submitting correction…" : "Sending correction…"}
+                isSubmitting={mutationStatus === "loading"}
+                error={mutationError}
+                formId={isRevision ? "community-correction-revision-form" : "community-correction-form"}
+              />
+            ) : (
+              <SuggestionForm
+                getToken={getToken}
+                key={`${isRevision ? `${submission?.submissionId}-${submission?.currentRevision}` : externalMbid || "create"}-${draftKey}`}
+                initialValue={submission}
+                draftKey={draftKey}
+                onSubmit={submitSuggestion}
+                submitLabel={isRevision ? "Submit revised record" : "Send for review"}
+                submittingLabel={isRevision ? "Submitting revision…" : "Sending suggestion…"}
+                isSubmitting={mutationStatus === "loading"}
+                error={mutationError}
+                formId={isRevision ? "community-revision-form" : "community-create-form"}
+              />
+            )}
+          </LazyChunkBoundary>
+        ) : null}
       </div>
     </section>
   );

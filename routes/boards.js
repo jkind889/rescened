@@ -1,7 +1,7 @@
 const express = require("express");
 const { getAuth } = require("@clerk/express");
 const Board = require("../models/Board");
-const { findAlbumByPublicId } = require("./utils/albumCatalog");
+const { findAlbumByPublicId, leanQuery } = require("./utils/albumCatalog");
 const { albumSaveRateLimit, boardMutationRateLimit, diaryMutationRateLimit } = require("./utils/rateLimit");
 const { fail, fields } = require("./utils/diaryValidation");
 const { getDefaultBoard, ownedBoard, formatBoard, formatBoards, albumBoards, publicBoardId } = require("./utils/boardLibrary");
@@ -49,7 +49,7 @@ function sendError(res, error, message) {
 router.get("/", auth, async (req, res) => {
   try {
     await getDefaultBoard(req.userId);
-    const boards = await Board.find({ userId: req.userId }).sort({ isDefault: -1, updatedAt: -1 });
+    const boards = await leanQuery(Board.find({ userId: req.userId }).sort({ isDefault: -1, updatedAt: -1 }));
     res.json(await formatBoards(boards));
   } catch (error) { sendError(res, error, "Failed to fetch boards"); }
 });
@@ -75,7 +75,7 @@ router.get("/pick", auth, async (req, res) => {
 
 router.get("/album/:albumId", auth, async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     const boards = await albumBoards(req.userId, album._id);
     res.json({ albumId: album.albumId, saved: boards.length > 0, boards });
   } catch (error) { sendError(res, error, "Failed to check board saves"); }
@@ -129,7 +129,7 @@ router.delete("/:boardId", auth, async (req, res) => {
 router.post("/:boardId/albums", auth, albumSaveRateLimit, async (req, res) => {
   try {
     const input = body(req, ["albumId"]);
-    const album = await findAlbumByPublicId(input.albumId);
+    const album = await findAlbumByPublicId(input.albumId, { select: "_id albumId", lean: true });
     const board = await saveAlbum(req.userId, target(req), album._id);
     const formatted = await formatBoard(board, { albums: true });
     const { albums, ...summary } = formatted;
@@ -141,7 +141,7 @@ router.post("/:boardId/albums", auth, albumSaveRateLimit, async (req, res) => {
 router.patch("/:boardId/albums/:albumId/note", auth, boardMutationRateLimit, async (req, res) => {
   try {
     const input = noteInput(req.body);
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     res.json(await updateBoardNote(req.userId, target(req), album._id, input));
   } catch (error) { sendError(res, error, "Failed to save board note"); }
 });
@@ -149,7 +149,7 @@ router.patch("/:boardId/albums/:albumId/note", auth, boardMutationRateLimit, asy
 router.delete("/:boardId/albums/:albumId", auth, async (req, res) => {
   try {
     body(req, []);
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     await removeAlbum(req.userId, target(req), album._id);
     res.json({ message: "Album removed from board" });
   } catch (error) { sendError(res, error, "Failed to remove album from board"); }

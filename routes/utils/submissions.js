@@ -2,7 +2,7 @@ const crypto = require("node:crypto");
 const { serializeCandidate } = require("../../lib/baselines/candidate");
 const mongoose = require("mongoose");
 const AlbumCatalog = require("../../models/AlbumCatalog");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const AlbumSubmission = require("../../models/AlbumSubmission");
 const {
   creditIdentity,
@@ -585,6 +585,7 @@ async function resolveRows(query, limit, session) {
   query = withSession(query, session);
   let result = query;
   if (result && typeof result.limit === "function") result = result.limit(limit);
+  result = leanQuery(result);
   if (result && typeof result.exec === "function") result = result.exec();
   return (await result) || [];
 }
@@ -620,7 +621,7 @@ async function findDuplicateSignals(payload, { excludeSubmissionId, session } = 
     catalogConditions.push({ externalReferences: { $elemMatch: { provider: "catalog_number", entityType: "release", externalId: payload.proposedMetadata.catalogNumber } } });
   }
   if (catalogConditions.length) {
-    const catalogRows = await resolveRows(AlbumCatalog.find({ $or: catalogConditions }), 20, session);
+    const catalogRows = await resolveRows(AlbumCatalog.find({ $or: catalogConditions }, "_id externalReferences"), 20, session);
     catalogRows.forEach((album) => {
       const references = Array.isArray(album.externalReferences) ? album.externalReferences : [];
       payload.externalReferences.forEach((reference) => {
@@ -655,7 +656,7 @@ async function findDuplicateSignals(payload, { excludeSubmissionId, session } = 
   }
 
   const catalogRows = await resolveRows(
-    AlbumCatalog.find({ releaseType: payload.proposedMetadata.releaseType, releaseYear: payload.proposedMetadata.releaseYear }),
+    AlbumCatalog.find({ releaseType: payload.proposedMetadata.releaseType, releaseYear: payload.proposedMetadata.releaseYear }, "_id title artistDisplayName artistCredits.name releaseType releaseYear"),
     100,
     session,
   );

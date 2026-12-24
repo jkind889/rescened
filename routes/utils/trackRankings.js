@@ -266,11 +266,16 @@ function rankingEntry(row) {
   };
 }
 
+const RANKING_ALBUM_PROJECTION = Object.freeze({
+  _id: 0, albumId: 1, title: 1, artistDisplayName: 1, artistCredits: 1, releaseDate: 1, releaseYear: 1, cover: 1,
+  "tracks.trackId": 1, "tracks.title": 1,
+});
+
 function rankingRowsPipeline(match, limit) {
   return [
     { $match: match },
     { $sort: { updatedAt: -1, albumCatalogId: -1 } },
-    { $lookup: { from: AlbumCatalog.collection.name, localField: "albumCatalogId", foreignField: "_id", as: "album" } },
+    { $lookup: { from: AlbumCatalog.collection.name, localField: "albumCatalogId", foreignField: "_id", pipeline: [{ $project: RANKING_ALBUM_PROJECTION }], as: "album" } },
     // Deleted catalog albums and rankings with no current tracks left must
     // neither produce broken entries nor consume slots, so both drop out before
     // the limit.

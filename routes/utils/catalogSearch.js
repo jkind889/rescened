@@ -1,3 +1,4 @@
+const { CATALOG_ALBUM_PROJECTION } = require("./albumCatalog");
 const { preferredArtistsForQuery } = require("./searchArtistAliases");
 
 const SEARCH_FIELDS = [
@@ -129,7 +130,7 @@ function buildRankedCatalogSearchPipeline(value, { skip = 0, limit = 24, genreId
     { $sort: { searchRank: 1, artistDisplayName: 1, title: 1, albumId: 1 } },
     { $skip: skip },
     { $limit: limit },
-    { $unset: "searchRank" },
+    { $project: { _id: 0, ...CATALOG_ALBUM_PROJECTION } },
   ];
 }
 

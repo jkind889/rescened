@@ -8,15 +8,21 @@ const BoardListen = require("../../models/BoardListen");
 const Board = require("../../models/Board");
 const UserProfile = require("../../models/UserProfile");
 const { DiaryAlbumFence } = require("../../models/AutomaticListen");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_FIELDS, CATALOG_ALBUM_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { fail, uuid, fields, calendarDate, listeningDate, creationInput, isCalendarDate } = require("./diaryValidation");
 const { transaction, claimBoard, touchBoard, syncOrder, claimListen, pruneBoardNote } = require("./boardMutations");
 const { ownedBoard } = require("./boardLibrary");
 const { removeListenedAlbum } = require("./listenQueue");
 
 const developmentCursorSecret = crypto.randomBytes(32);
+let cachedCursorKeySecret = null;
+let cachedCursorKey = null;
 function cursorKey() {
-  return crypto.createHash("sha256").update(process.env.CLERK_SECRET_KEY || developmentCursorSecret).update("rescened:diary:v1").digest();
+  const secret = process.env.CLERK_SECRET_KEY || developmentCursorSecret;
+  if (cachedCursorKey && cachedCursorKeySecret === secret) return cachedCursorKey;
+  cachedCursorKeySecret = secret;
+  cachedCursorKey = crypto.createHash("sha256").update(secret).update("rescened:diary:v1").digest();
+  return cachedCursorKey;
 }
 
 function encodeCursor(row, scope) {
@@ -56,7 +62,7 @@ function serializeListen(listen, album) {
 }
 
 async function serializedListen(listen, session) {
-  const album = await AlbumCatalog.findById(listen.albumCatalogId).session(session || null);
+  const album = await leanQuery(AlbumCatalog.findById(listen.albumCatalogId, CATALOG_ALBUM_FIELDS).session(session || null));
   const result = serializeListen(listen, album);
   if (!result) throw fail(404, "ALBUM_NOT_FOUND", "Catalog album not found");
   return result;
@@ -90,7 +96,7 @@ async function createListen(userId, body, key) {
       if (!existing) throw fail(409, "LISTEN_DELETED", "The listen created with this key has been deleted");
       return { created: false, listen: await serializedListen(existing, session) };
     }
-    const album = await AlbumCatalog.findOne({ albumId: input.albumId }).session(session);
+    const album = await leanQuery(AlbumCatalog.findOne({ albumId: input.albumId }, CATALOG_ALBUM_FIELDS).session(session));
     if (!album) throw fail(404, "ALBUM_NOT_FOUND", "Catalog album not found");
     await fenceAlbumDiary(userId, album._id, session);
     const boards = [];
@@ -181,7 +187,7 @@ async function listListens(userId, query = {}, fixed = {}, { withBoardMembership
   const match = { userId };
   if (from || to) match.listenedOn = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
   if (albumId) {
-    const album = await AlbumCatalog.findOne({ albumId });
+    const album = await leanQuery(AlbumCatalog.findOne({ albumId }, "_id"));
     if (!album) throw fail(404, "ALBUM_NOT_FOUND", "Catalog album not found");
     match.albumCatalogId = album._id;
   }
@@ -199,7 +205,7 @@ async function listListens(userId, query = {}, fixed = {}, { withBoardMembership
     { $match: { "membership.0": { $exists: true } } },
   );
   pipeline.push(
-    { $lookup: { from: "albumcatalogs", localField: "albumCatalogId", foreignField: "_id", as: "album" } },
+    { $lookup: { from: "albumcatalogs", localField: "albumCatalogId", foreignField: "_id", pipeline: [{ $project: CATALOG_ALBUM_PROJECTION }], as: "album" } },
     { $unwind: "$album" },
     { $limit: limit + 1 },
   );
@@ -221,6 +227,8 @@ async function listListens(userId, query = {}, fixed = {}, { withBoardMembership
 const CALENDAR_MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const MAX_CALENDAR_LISTENS = 400;
 
+const CALENDAR_ALBUM_PROJECTION = Object.freeze({ _id: 0, albumId: 1, title: 1, artistDisplayName: 1, artistCredits: 1, cover: 1 });
+
 // One month of listens grouped by calendar day for the diary calendar view.
 // Albums carry only display fields; the full listen is a diary request away.
 async function listenCalendar(userId, query = {}) {
@@ -234,7 +242,7 @@ async function listenCalendar(userId, query = {}) {
     { $sort: { listenedOn: 1, createdAt: 1, _id: 1 } },
     // Drop listens whose album no longer resolves before limiting, so they
     // never use up the month's quota. Lookups are by _id and a month is small.
-    { $lookup: { from: "albumcatalogs", localField: "albumCatalogId", foreignField: "_id", as: "album" } },
+    { $lookup: { from: "albumcatalogs", localField: "albumCatalogId", foreignField: "_id", pipeline: [{ $project: CALENDAR_ALBUM_PROJECTION }], as: "album" } },
     { $unwind: "$album" },
     { $match: { "album.albumId": { $type: "string" } } },
     { $limit: MAX_CALENDAR_LISTENS + 1 },
@@ -280,7 +288,7 @@ async function listUnreviewedAlbums(userId, query = {}) {
       pipeline: [{ $match: { userId } }, { $limit: 1 }, { $project: { _id: 1 } }], as: "review",
     } },
     { $match: { "review.0": { $exists: false } } },
-    { $lookup: { from: AlbumCatalog.collection.name, localField: "_id", foreignField: "_id", as: "album" } },
+    { $lookup: { from: AlbumCatalog.collection.name, localField: "_id", foreignField: "_id", pipeline: [{ $project: CATALOG_ALBUM_PROJECTION }], as: "album" } },
     { $unwind: "$album" },
     { $limit: limit },
   ]);

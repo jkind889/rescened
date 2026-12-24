@@ -12,7 +12,7 @@ function likedValue(value) { return value === true || value === false ? value : 
 
 router.get("/album/:albumId", async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     const userId = viewer(req);
     const [likeCount, liked] = await Promise.all([
       Like.countDocuments({ targetType: "album", albumCatalogId: album._id }),
@@ -26,7 +26,7 @@ router.put("/album/:albumId", auth, likeMutationRateLimit, async (req, res) => {
   try {
     const liked = likedValue(req.body.liked);
     if (liked === null) return res.status(400).json({ error: "liked must be true or false" });
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     if (liked) {
       await Like.updateOne({ userId: req.userId, targetType: "album", albumCatalogId: album._id }, { $setOnInsert: { userId: req.userId, targetType: "album", albumCatalogId: album._id } }, { upsert: true });
     } else {

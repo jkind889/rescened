@@ -3,7 +3,7 @@ const AlbumCatalog = require("../../models/AlbumCatalog");
 const BoardItem = require("../../models/BoardItem");
 const Listen = require("../../models/Listen");
 const Review = require("../../models/Reviews");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_SUMMARY_FIELDS, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { ownedBoard } = require("./boardLibrary");
 const { fail } = require("./diaryValidation");
 
@@ -39,7 +39,7 @@ async function pickUnplayedAlbum(userId, boardId = null) {
   // in random order instead of reporting an empty shelf.
   while (candidates.length) {
     const [id] = candidates.splice(crypto.randomInt(candidates.length), 1);
-    const album = normalizeCatalogAlbum(await AlbumCatalog.findById(id));
+    const album = normalizeCatalogAlbum(await leanQuery(AlbumCatalog.findById(id, CATALOG_SUMMARY_FIELDS)));
     if (album?.albumId) return { album: pickSummary(album), candidateCount: candidates.length + 1 };
   }
   return { album: null, candidateCount: 0 };

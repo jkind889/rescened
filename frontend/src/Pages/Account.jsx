@@ -1,5 +1,5 @@
 import { API_BASE_URL } from "../config/api";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
   RedirectToSignIn,
@@ -12,12 +12,8 @@ import LikeButton from "../Components/LikeButton";
 import ProfileReviewCard from "../Components/ProfileReviewCard";
 import AsyncState from "../Components/Loading/AsyncState";
 import BoardPreview from "../Components/BoardPreview";
-import LastfmConnectionPanel from "../Components/LastfmConnectionPanel.jsx";
 import ShareButton from "../Components/ShareButton";
 import CommentCountLink from "../features/comments/CommentCountLink";
-import DiaryCalendar from "../features/diary/DiaryCalendar";
-import ProfileRankings from "../features/rankings/ProfileRankings";
-import ProfileStats from "../features/stats/ProfileStats";
 import { ListenQueueEditor, UpNextList } from "../features/queue/ListenQueue";
 import { getApiErrorMessage } from "../utils/apiErrors";
 import { REVIEW_SORTS, REVIEW_SORT_OPTIONS } from "../utils/reviewSorts";
@@ -28,6 +24,12 @@ import { MAX_REVIEW_SEARCH_LENGTH, normalizeReviewSearch } from "../features/rev
 import { suggestionActivityLabels } from "../utils/activityLabels";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import LazyChunkBoundary from "../Components/LazyChunkBoundary";
+
+const LastfmConnectionPanel = lazy(() => import("../Components/LastfmConnectionPanel.jsx"));
+const DiaryCalendar = lazy(() => import("../features/diary/DiaryCalendar"));
+const ProfileRankings = lazy(() => import("../features/rankings/ProfileRankings"));
+const ProfileStats = lazy(() => import("../features/stats/ProfileStats"));
 
 const tabs = [
   { id: "overview", label: "Overview" },
@@ -1160,15 +1162,27 @@ export function Account() {
     }
 
     if (activeTab === "diary") {
-      return <DiaryCalendar key={profileUserId} userId={isPublicProfile ? profileUserId : ""} />;
+      return (
+        <LazyChunkBoundary key={`diary:${profileUserId}`} fallback={<AsyncState isLoading loadingMessage="Loading diary..." />}>
+          <DiaryCalendar key={profileUserId} userId={isPublicProfile ? profileUserId : ""} />
+        </LazyChunkBoundary>
+      );
     }
 
     if (activeTab === "stats") {
-      return <ProfileStats key={profileUserId} userId={profileUserId} isOwner={canManageProfile} />;
+      return (
+        <LazyChunkBoundary key={`stats:${profileUserId}`} fallback={<AsyncState isLoading loadingMessage="Loading stats..." />}>
+          <ProfileStats key={profileUserId} userId={profileUserId} isOwner={canManageProfile} />
+        </LazyChunkBoundary>
+      );
     }
 
     if (activeTab === "rankings") {
-      return <ProfileRankings key={profileUserId} userId={profileUserId} isOwner={canManageProfile} />;
+      return (
+        <LazyChunkBoundary key={`rankings:${profileUserId}`} fallback={<AsyncState isLoading loadingMessage="Loading rankings..." />}>
+          <ProfileRankings key={profileUserId} userId={profileUserId} isOwner={canManageProfile} />
+        </LazyChunkBoundary>
+      );
     }
 
     if (activeTab === "boards") {
@@ -1182,7 +1196,11 @@ export function Account() {
     // Last.fm connection and listen sessions are owner-only; the tab is not
     // offered on public profiles.
     if (activeTab === "lastfm" && canManageProfile) {
-      return <LastfmConnectionPanel />;
+      return (
+        <LazyChunkBoundary key="lastfm" fallback={<AsyncState isLoading loadingMessage="Loading Last.fm..." />}>
+          <LastfmConnectionPanel />
+        </LazyChunkBoundary>
+      );
     }
 
     return (

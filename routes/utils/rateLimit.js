@@ -225,13 +225,23 @@ function getRequestUserId(req) {
 }
 
 function getIpRateLimitKey(req) {
-  const forwardedFor = String(req.headers?.["x-forwarded-for"] || "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean)[0];
-  const ip = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || forwardedFor || "unknown";
+  const directIp = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress;
+  if (directIp) {
+    return `ip:${directIp}`;
+  }
 
-  return `ip:${ip}`;
+  const forwardedHeader = req.headers?.["x-forwarded-for"];
+  if (forwardedHeader) {
+    const forwardedFor = String(forwardedHeader)
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean)[0];
+    if (forwardedFor) {
+      return `ip:${forwardedFor}`;
+    }
+  }
+
+  return "ip:unknown";
 }
 
 function getUserOrIpRateLimitKey(req) {

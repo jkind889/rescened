@@ -1,6 +1,6 @@
 const Review = require("../../models/Reviews");
 const AlbumCatalog = require("../../models/AlbumCatalog");
-const { CATALOG_ALBUM_FIELDS, normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_FIELDS, CATALOG_ALBUM_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { createFeedCache } = require("./feedCache");
 
 const DEFAULT_POPULAR_LIMIT = 5;
@@ -47,7 +47,6 @@ function authorMatch(userIds) {
 // deleted row never leaks into a response or takes a result slot.
 const RANK_WINDOW_SLACK = 10;
 const RANK_WINDOW_GROWTH = 4;
-const CATALOG_ALBUM_PROJECTION = Object.fromEntries(CATALOG_ALBUM_FIELDS.split(" ").map((field) => [field, 1]));
 
 function currentCatalogStages(localField) {
   return [
@@ -203,7 +202,7 @@ function albumDecorations(row) {
 
 async function resolveCatalogAlbums(rows, decorate = () => ({})) {
   const ids = rows.filter((row) => !row?.catalogAlbum).map((row) => row?._id).filter(Boolean);
-  const albums = ids.length ? await AlbumCatalog.find({ _id: { $in: ids } }).select(CATALOG_ALBUM_FIELDS) : [];
+  const albums = ids.length ? await leanQuery(AlbumCatalog.find({ _id: { $in: ids } }).select(CATALOG_ALBUM_FIELDS)) : [];
   const albumMap = new Map(albums.map((album) => [String(album._id), album]));
   return rows.map((row) => {
     const album = row.catalogAlbum || albumMap.get(String(row._id));

@@ -2,7 +2,7 @@ const Board = require("../../models/Board");
 const BoardItem = require("../../models/BoardItem");
 const BoardItemNote = require("../../models/BoardItemNote");
 const BoardListen = require("../../models/BoardListen");
-const { CATALOG_ALBUM_FIELDS, normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_FIELDS, CATALOG_ALBUM_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { fail } = require("./diaryValidation");
 const { BOARD_ORDER_LIMIT, orderMode, displayStyle, orderEntries, orderedCount } = require("./boardOrder");
 
@@ -19,33 +19,35 @@ function persistedBoardId(board) {
 
 // Owner reads include interactionRevision, the token a reorder must carry.
 const WITH_REVISION = "+interactionRevision";
-const CATALOG_ALBUM_PROJECTION = Object.fromEntries(CATALOG_ALBUM_FIELDS.split(" ").map((field) => [field, 1]));
+const BOARD_REF_FIELDS = "boardId userId title isDefault";
+const LISTEN_MEMBERSHIP_PROJECTION = Object.freeze({ userId: 1, albumCatalogId: 1, listenedOn: 1 });
+const BOARD_MEMBERSHIP_PROJECTION = Object.freeze({ userId: 1, boardId: 1, title: 1, isDefault: 1 });
 
 async function getDefaultBoard(userId) {
-  const existing = await Board.findOne({ userId, isDefault: true }, WITH_REVISION);
+  const existing = await leanQuery(Board.findOne({ userId, isDefault: true }, WITH_REVISION));
   if (existing) return existing;
   try { return await Board.create({ userId, title: "Saved albums", isDefault: true }); }
   catch (error) {
-    if (error.code === 11000) return Board.findOne({ userId, isDefault: true }, WITH_REVISION);
+    if (error.code === 11000) return leanQuery(Board.findOne({ userId, isDefault: true }, WITH_REVISION));
     throw error;
   }
 }
 
 async function ownedBoard(userId, boardId, createDefault = true) {
   if (String(boardId).trim().toLowerCase() === "default") {
-    return createDefault ? getDefaultBoard(userId) : Board.findOne({ userId, isDefault: true }, WITH_REVISION);
+    return createDefault ? getDefaultBoard(userId) : leanQuery(Board.findOne({ userId, isDefault: true }, WITH_REVISION));
   }
   const id = publicBoardId(boardId);
-  return id ? Board.findOne({ userId, boardId: id }, WITH_REVISION) : null;
+  return id ? leanQuery(Board.findOne({ userId, boardId: id }, WITH_REVISION)) : null;
 }
 
 // Validate both parents before using memberships in counts or album summaries.
 function liveMembershipStages(match) {
   return [
     { $match: match },
-    { $lookup: { from: "listens", localField: "listenId", foreignField: "_id", as: "listen" } },
+    { $lookup: { from: "listens", localField: "listenId", foreignField: "_id", pipeline: [{ $project: LISTEN_MEMBERSHIP_PROJECTION }], as: "listen" } },
     { $unwind: "$listen" },
-    { $lookup: { from: "boards", localField: "boardId", foreignField: "_id", as: "board" } },
+    { $lookup: { from: "boards", localField: "boardId", foreignField: "_id", pipeline: [{ $project: BOARD_MEMBERSHIP_PROJECTION }], as: "board" } },
     { $unwind: "$board" },
     { $match: { $expr: { $and: [
       { $eq: ["$userId", "$board.userId"] },
@@ -99,9 +101,9 @@ async function collectionEntries(match, session = null, options = {}) {
     entries.set(id, entry);
   };
   const loadSaves = () => {
-    const query = BoardItem.find(match).populate({ path: "albumCatalogId", select: albumFields }).sort({ savedAt: -1 });
+    const query = BoardItem.find(match, "boardId userId albumCatalogId savedAt").populate({ path: "albumCatalogId", select: albumFields }).sort({ savedAt: -1 });
     if (session) query.session(session);
-    return bounded ? query.select("boardId userId albumCatalogId savedAt").lean().cursor({ batchSize }) : query;
+    return bounded ? query.lean().cursor({ batchSize }) : leanQuery(query);
   };
   const loadLinked = () => linkedAlbums(match, session, { albumFields, batchSize });
   const addLinked = (row) => {
@@ -226,7 +228,7 @@ async function savedAlbums(userId) {
 
 async function albumBoards(userId, albumCatalogId) {
   const [saves, linked] = await Promise.all([
-    BoardItem.find({ userId, albumCatalogId }).populate("boardId"),
+    leanQuery(BoardItem.find({ userId, albumCatalogId }, "boardId").populate({ path: "boardId", select: BOARD_REF_FIELDS })),
     BoardListen.aggregate([
       ...liveMembershipStages({ userId, albumCatalogId }),
       { $group: { _id: "$boardId", board: { $first: "$board" } } },

@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@clerk/react";
 import { useNavigate, useParams } from "react-router-dom";
 import SubmissionDetails from "../Components/Community/SubmissionDetails.jsx";
 import ModeratorDecision from "../Components/Community/ModeratorDecision.jsx";
-import GenreModeratorDecision from "../Components/Community/GenreModeratorDecision.jsx";
-import BaselineReviewPanel from "../Components/Community/BaselineReviewPanel.jsx";
+import LazyChunkBoundary from "../Components/LazyChunkBoundary.jsx";
 import { API_BASE_URL } from "../config/api.js";
 import {
   formatCommunityDate,
@@ -12,6 +11,9 @@ import {
   requestCommunityJson,
 } from "../features/community/community.js";
 import useMediaQuery from "../features/community/useMediaQuery.js";
+
+const GenreModeratorDecision = lazy(() => import("../Components/Community/GenreModeratorDecision.jsx"));
+const BaselineReviewPanel = lazy(() => import("../Components/Community/BaselineReviewPanel.jsx"));
 
 const MODERATION_PATH = "/moderation/album-suggestions";
 const STATUS_OPTIONS = [
@@ -559,30 +561,32 @@ export function ModerationSuggestions() {
         />
       );
       const baselineReview = selectedSuggestion.submissionType === "new_album" ? (
-        <BaselineReviewPanel
-          compact
-          id={selectedSuggestion.submissionId}
-          kind="submissions"
-          key="moderation-baseline-review"
-          onBusyChange={setBaselineBusy}
-          target={{
-            artistDisplayName: queueArtist(selectedSuggestion),
-            releaseGroupMbid: selectedSuggestion.proposedMetadata?.externalReferences?.find((reference) => reference.provider === "musicbrainz" && reference.entityType === "release-group")?.externalId || "",
-            title: queueTitle(selectedSuggestion),
-          }}
-        />
+        <LazyChunkBoundary key="moderation-baseline-review" fallback={<div className="community-loading" role="status"><p>Loading baseline review…</p></div>}>
+          <BaselineReviewPanel
+            compact
+            id={selectedSuggestion.submissionId}
+            kind="submissions"
+            onBusyChange={setBaselineBusy}
+            target={{
+              artistDisplayName: queueArtist(selectedSuggestion),
+              releaseGroupMbid: selectedSuggestion.proposedMetadata?.externalReferences?.find((reference) => reference.provider === "musicbrainz" && reference.entityType === "release-group")?.externalId || "",
+              title: queueTitle(selectedSuggestion),
+            }}
+          />
+        </LazyChunkBoundary>
       ) : null;
       const decision = selectedSuggestion.submissionType === "genre_suggestion" ? (
-        <GenreModeratorDecision
-          error={activeCommandState.error}
-          genreReview={activeDetailState.data?.genreReview || null}
-          key={`${selectedSuggestion.submissionId}:${selectedSuggestion.currentRevision}:${activeDetailState.data?.genreReview ? "review" : "loading"}`}
-          onClearFeedback={clearCommandFeedback}
-          onCommand={applyCommand}
-          pendingAction={activeCommandState.pendingAction}
-          submission={selectedSuggestion}
-          success={activeCommandState.success}
-        />
+        <LazyChunkBoundary key={`${selectedSuggestion.submissionId}:${selectedSuggestion.currentRevision}:${activeDetailState.data?.genreReview ? "review" : "loading"}`} fallback={<div className="community-loading" role="status"><p>Loading review controls…</p></div>}>
+          <GenreModeratorDecision
+            error={activeCommandState.error}
+            genreReview={activeDetailState.data?.genreReview || null}
+            onClearFeedback={clearCommandFeedback}
+            onCommand={applyCommand}
+            pendingAction={activeCommandState.pendingAction}
+            submission={selectedSuggestion}
+            success={activeCommandState.success}
+          />
+        </LazyChunkBoundary>
       ) : (
         <ModeratorDecision
           duplicateCandidates={selectedDuplicateCandidates}

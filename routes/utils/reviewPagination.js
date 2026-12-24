@@ -31,11 +31,16 @@ class ReviewFeedValidationError extends Error {
   }
 }
 
+let cachedCursorKeySecret = null;
+let cachedCursorKey = null;
 function cursorKey() {
   // CLERK_SECRET_KEY is already required for the API. Deployments can set a
   // dedicated REVIEW_CURSOR_SECRET to rotate cursor tokens independently.
   const secret = process.env.REVIEW_CURSOR_SECRET || process.env.CLERK_SECRET_KEY || "rescened-review-cursor-development-secret";
-  return crypto.createHash("sha256").update(secret).digest();
+  if (cachedCursorKey && cachedCursorKeySecret === secret) return cachedCursorKey;
+  cachedCursorKeySecret = secret;
+  cachedCursorKey = crypto.createHash("sha256").update(secret).digest();
+  return cachedCursorKey;
 }
 
 function encodeCursor(payload) {

@@ -101,6 +101,43 @@ function normalizeAlbumInput(input = {}, options = {}) {
 // Exactly the fields normalizeCatalogAlbum reads, for album lookups that only
 // serialize the public shape. Skips fieldProvenance and other internal fields.
 const CATALOG_ALBUM_FIELDS = "albumId title artistDisplayName artistCredits releaseType releaseDate releaseDatePrecision releaseYear cover tracks label externalReferences catalogSource";
+const CATALOG_ALBUM_PROJECTION = Object.freeze(Object.fromEntries(CATALOG_ALBUM_FIELDS.split(" ").map((field) => [field, 1])));
+const CATALOG_SUMMARY_FIELDS = "albumId title artistDisplayName artistCredits releaseDate releaseYear cover";
+const CATALOG_SUMMARY_PROJECTION = Object.freeze(Object.fromEntries(CATALOG_SUMMARY_FIELDS.split(" ").map((field) => [field, 1])));
+
+// Applies .lean() to real Mongoose queries while staying safe with minimal test stubs.
+function leanQuery(query) {
+  return query && typeof query.lean === "function" ? query.lean() : query;
+}
+
+function normalizeStoredCredit(credit) {
+  if (!credit || typeof credit !== "object" || credit.role !== undefined) return credit;
+  return { ...credit, role: "main" };
+}
+
+function normalizeStoredTrack(track) {
+  if (!track || typeof track !== "object") return track;
+  if (
+    track.discNumber !== undefined
+    && track.trackNumber !== undefined
+    && track.durationMs !== undefined
+    && track.artistDisplayName !== undefined
+  ) {
+    return track;
+  }
+  return {
+    ...track,
+    discNumber: track.discNumber ?? 1,
+    trackNumber: track.trackNumber ?? 1,
+    durationMs: track.durationMs ?? 0,
+    artistDisplayName: track.artistDisplayName ?? "",
+  };
+}
+
+function normalizeStoredReference(reference) {
+  if (!reference || typeof reference !== "object" || reference.url !== undefined) return reference;
+  return { ...reference, url: "" };
+}
 
 function normalizeCatalogAlbum(album) {
   if (!album) return null;
@@ -109,15 +146,15 @@ function normalizeCatalogAlbum(album) {
     albumId: source.albumId,
     title: source.title || "",
     artistDisplayName: source.artistDisplayName || "",
-    artistCredits: Array.isArray(source.artistCredits) ? source.artistCredits : [],
+    artistCredits: Array.isArray(source.artistCredits) ? source.artistCredits.map(normalizeStoredCredit) : [],
     releaseType: source.releaseType || "album",
     releaseDate: source.releaseDate || "",
     releaseDatePrecision: source.releaseDatePrecision || "",
     releaseYear: source.releaseYear ?? deriveReleaseYear(source.releaseDate),
     cover: source.cover || "",
-    tracks: Array.isArray(source.tracks) ? source.tracks : [],
+    tracks: Array.isArray(source.tracks) ? source.tracks.map(normalizeStoredTrack) : [],
     label: source.label || "",
-    externalReferences: Array.isArray(source.externalReferences) ? source.externalReferences : [],
+    externalReferences: Array.isArray(source.externalReferences) ? source.externalReferences.map(normalizeStoredReference) : [],
     catalogSource: source.catalogSource || "community",
   };
 }
@@ -134,9 +171,10 @@ function validateCatalogDocument(input, options = {}) {
   return document;
 }
 
-async function findAlbumByPublicId(albumId) {
+async function findAlbumByPublicId(albumId, { select = null, lean = false } = {}) {
   const normalized = requireAlbumId(albumId);
-  const album = await AlbumCatalog.findOne({ albumId: normalized });
+  const query = select ? AlbumCatalog.findOne({ albumId: normalized }, select) : AlbumCatalog.findOne({ albumId: normalized });
+  const album = await (lean ? leanQuery(query) : query);
   if (!album) {
     const error = new Error("Album not found");
     error.status = 404;
@@ -157,6 +195,10 @@ async function createCatalogAlbum(input, options = {}) {
 module.exports = {
   UUID_V4,
   CATALOG_ALBUM_FIELDS,
+  CATALOG_ALBUM_PROJECTION,
+  CATALOG_SUMMARY_FIELDS,
+  CATALOG_SUMMARY_PROJECTION,
+  leanQuery,
   isAlbumId,
   requireAlbumId,
   normalizeAlbumInput,

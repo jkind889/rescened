@@ -1,6 +1,6 @@
 const AlbumSubmission = require("../../models/AlbumSubmission");
 const AlbumCatalog = require("../../models/AlbumCatalog");
-const { UUID_V4 } = require("./albumCatalog");
+const { CATALOG_ALBUM_PROJECTION, UUID_V4 } = require("./albumCatalog");
 const { APPROVAL_PUBLICATION_TYPES, serializeApprovedFeedItem } = require("./submissions");
 
 // Approval is already an atomic, durable event. Read it rather than writing a
@@ -17,7 +17,7 @@ async function getSuggestionActivity(userIds, limit) {
       submissionId: UUID_V4,
     } },
     { $sort: { approvedAt: -1, submissionId: -1 } },
-    { $lookup: { from: AlbumCatalog.collection.name, localField: "approvedAlbumCatalogId", foreignField: "_id", as: "approvedAlbum" } },
+    { $lookup: { from: AlbumCatalog.collection.name, localField: "approvedAlbumCatalogId", foreignField: "_id", pipeline: [{ $project: CATALOG_ALBUM_PROJECTION }], as: "approvedAlbum" } },
     // Missing or non-public catalog records must not consume a feed slot.
     { $unwind: "$approvedAlbum" },
     { $match: { "approvedAlbum.albumId": UUID_V4 } },
