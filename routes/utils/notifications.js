@@ -8,7 +8,7 @@ const Notification = require("../../models/Notification");
 const Review = require("../../models/Reviews");
 const ReviewComment = require("../../models/ReviewComment");
 const UserProfile = require("../../models/UserProfile");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_FIELDS, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { liveMembershipStages } = require("./boardLibrary");
 const { excerpt } = require("../../lib/reviewComments/common");
 
@@ -320,7 +320,7 @@ async function reviewSubjects(rows) {
   const ids = [...new Set(rows.filter((row) => REVIEW_TYPES.includes(row.type)).map((row) => idKey(row.reviewId)).filter(Boolean))];
   if (!ids.length) return new Map();
   const reviews = await Review.find({ _id: { $in: ids } }).lean();
-  const albums = await AlbumCatalog.find({ _id: { $in: [...new Set(reviews.map((review) => idKey(review.albumCatalogId)))] } });
+  const albums = await leanQuery(AlbumCatalog.find({ _id: { $in: [...new Set(reviews.map((review) => idKey(review.albumCatalogId)))] } }, CATALOG_ALBUM_FIELDS));
   const albumMap = new Map(albums.map((album) => [idKey(album), normalizeCatalogAlbum(album)]));
   // Required here because reviewInteractions requires this module for likes.
   const { persistedReviewId } = require("./reviewInteractions");
@@ -344,9 +344,9 @@ async function commentSubjects(rows) {
 async function suggestionSubjects(rows) {
   const ids = [...new Set(rows.filter((row) => row.type === "suggestion_status").map((row) => idKey(row.submissionId)).filter(Boolean))];
   if (!ids.length) return new Map();
-  const submissions = await AlbumSubmission.find({ _id: { $in: ids } })
-    .populate("approvedAlbumCatalogId")
-    .populate("targetAlbumCatalogId")
+  const submissions = await AlbumSubmission.find({ _id: { $in: ids } }, "submissionId submissionType proposedMetadata.title approvedAlbumCatalogId targetAlbumCatalogId")
+    .populate({ path: "approvedAlbumCatalogId", select: "albumId title" })
+    .populate({ path: "targetAlbumCatalogId", select: "albumId title" })
     .lean();
   return new Map(submissions.map((submission) => {
     const album = normalizeCatalogAlbum(submission.approvedAlbumCatalogId || submission.targetAlbumCatalogId);

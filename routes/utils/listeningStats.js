@@ -4,7 +4,7 @@ const Like = require("../../models/Like");
 const Listen = require("../../models/Listen");
 const Review = require("../../models/Reviews");
 const TrackRanking = require("../../models/TrackRanking");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_SUMMARY_FIELDS, normalizeCatalogAlbum } = require("./albumCatalog");
 const { Genre } = require("../../models/Genre");
 const { toPublicGenre } = require("../../lib/genres/read");
 const { isGenresEnabled } = require("./serverConfig");
@@ -297,7 +297,7 @@ async function reviewStats(userId, period, listenedAlbumIds) {
   let mostLiked = null;
   if (likeRows[0]) {
     const review = reviews.find((entry) => String(entry._id) === String(likeRows[0]._id));
-    const album = review ? albumSummary(await AlbumCatalog.findById(review.albumCatalogId).lean()) : null;
+    const album = review ? albumSummary(await AlbumCatalog.findById(review.albumCatalogId).select(CATALOG_SUMMARY_FIELDS).lean()) : null;
     if (review && album) {
       mostLiked = { reviewId: persistedReviewId(review), rating: review.rating, reviewText: review.reviewText, date: review.date, editedAt: review.editedAt || null, likeCount: likeRows[0].likeCount, album };
     }

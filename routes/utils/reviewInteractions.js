@@ -4,6 +4,7 @@ const Like = require("../../models/Like");
 const Notification = require("../../models/Notification");
 const Review = require("../../models/Reviews");
 const UserProfile = require("../../models/UserProfile");
+const { leanQuery } = require("./albumCatalog");
 const { isTransactionUnavailable } = require("./transactions");
 const { recordReviewLike } = require("./notifications");
 const { removeReviewComments } = require("../../lib/reviewComments/cascade");
@@ -131,7 +132,7 @@ async function mutateReviewLike(reviewId, userId, liked) {
       await Like.deleteOne({ userId, targetType: "review", reviewId: review._id }, { session });
     }
 
-    const album = await sessionQuery(AlbumCatalog.findById(review.albumCatalogId), session);
+    const album = await leanQuery(sessionQuery(AlbumCatalog.findById(review.albumCatalogId, "albumId"), session));
     const likeCount = await sessionQuery(Like.countDocuments({ targetType: "review", reviewId: review._id }), session);
     return {
       reviewId: id,

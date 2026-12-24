@@ -3,7 +3,7 @@ const UserProfile = require("../../models/UserProfile");
 const Review = require("../../models/Reviews");
 const AlbumCatalog = require("../../models/AlbumCatalog");
 const Like = require("../../models/Like");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_PROJECTION, normalizeCatalogAlbum } = require("./albumCatalog");
 const { persistedReviewId } = require("./reviewInteractions");
 const { getListenActivity } = require("./listenActivity");
 const { getSuggestionActivity } = require("./suggestionActivity");
@@ -23,6 +23,7 @@ function buildNetworkReviewsPipeline(userIds, viewerId) {
         from: AlbumCatalog.collection.name,
         localField: "albumCatalogId",
         foreignField: "_id",
+        pipeline: [{ $project: CATALOG_ALBUM_PROJECTION }],
         as: "catalogAlbum",
       },
     },

@@ -1,12 +1,12 @@
 const Listen = require("../../models/Listen");
 const AlbumCatalog = require("../../models/AlbumCatalog");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_PROJECTION, normalizeCatalogAlbum } = require("./albumCatalog");
 
 async function getListenActivity(userIds, limit) {
   const listens = await Listen.aggregate([
     { $match: { userId: { $in: userIds } } },
     { $sort: { createdAt: -1, _id: -1 } },
-    { $lookup: { from: AlbumCatalog.collection.name, localField: "albumCatalogId", foreignField: "_id", as: "catalogAlbum" } },
+    { $lookup: { from: AlbumCatalog.collection.name, localField: "albumCatalogId", foreignField: "_id", pipeline: [{ $project: CATALOG_ALBUM_PROJECTION }], as: "catalogAlbum" } },
     // Deleted catalog albums must neither produce broken links nor consume slots.
     { $unwind: "$catalogAlbum" },
     { $limit: limit },

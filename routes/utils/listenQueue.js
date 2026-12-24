@@ -1,6 +1,6 @@
 const AlbumCatalog = require("../../models/AlbumCatalog");
 const UserProfile = require("../../models/UserProfile");
-const { normalizeCatalogAlbum } = require("./albumCatalog");
+const { CATALOG_ALBUM_FIELDS, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
 const { fail, uuid } = require("./diaryValidation");
 
 const MAX_QUEUE = 15;
@@ -105,7 +105,7 @@ async function writeQueue(userId, revision, entries) {
 // from the next write.
 async function resolveAlbums(entries) {
   if (!entries.length) return new Map();
-  const albums = await AlbumCatalog.find({ _id: { $in: entries.map((entry) => entry.albumCatalogId) } });
+  const albums = await leanQuery(AlbumCatalog.find({ _id: { $in: entries.map((entry) => entry.albumCatalogId) } }, CATALOG_ALBUM_FIELDS));
   return new Map(albums.map((album) => [String(album._id), album]));
 }
 
@@ -153,14 +153,14 @@ async function mutateQueue(userId, change) {
 
 async function addToQueue(userId, body) {
   const input = addInput(body);
-  const album = await AlbumCatalog.findOne({ albumId: input.albumId }).select("_id");
+  const album = await leanQuery(AlbumCatalog.findOne({ albumId: input.albumId }).select("_id"));
   if (!album) throw fail(404, "ALBUM_NOT_FOUND", "Catalog album not found");
   return mutateQueue(userId, (entries) => placeAlbum(entries, album._id, input.position));
 }
 
 async function removeFromQueue(userId, albumIdValue) {
   const albumId = uuid(albumIdValue, "album");
-  const album = await AlbumCatalog.findOne({ albumId }).select("_id");
+  const album = await leanQuery(AlbumCatalog.findOne({ albumId }).select("_id"));
   if (!album) return readQueue(userId, { includeRevision: true });
   return mutateQueue(userId, (entries) => entries.filter((entry) => !sameId(entry.albumCatalogId, album._id)));
 }

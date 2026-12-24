@@ -1,12 +1,10 @@
 import { API_BASE_URL } from "../config/api";
 import {Link, useLocation, useNavigate, useParams} from "react-router-dom";
-import {useState, useEffect, useRef } from "react";
+import {lazy, useState, useEffect, useRef } from "react";
 import ReviewForm from "./ReviewForm";
-import ListenForm from "./ListenForm";
 import AlbumReviewFeed from "./AlbumReviewFeed";
 import { replaceReview, updateReview } from "../features/reviews/reviews";
 import LikeButton from "./LikeButton";
-import TrackRanking from "./TrackRanking";
 import ShareButton from "./ShareButton";
 import PageMeta from "./PageMeta";
 import AlbumMoreActions from "./AlbumMoreActions";
@@ -18,6 +16,10 @@ import { getApiErrorMessage } from "../utils/apiErrors";
 import { REVIEW_SORTS, REVIEW_SORT_OPTIONS } from "../utils/reviewSorts";
 import { albumPageMeta } from "../utils/pageMeta";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import LazyChunkBoundary from "./LazyChunkBoundary";
+
+const ListenForm = lazy(() => import("./ListenForm"));
+const TrackRanking = lazy(() => import("./TrackRanking"));
 
 const RATING_BUCKETS = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 function getReviewSort(search) {
@@ -1126,15 +1128,17 @@ export function AlbumDetail()
                         )}
 
                         {selectedTab === "ranking" && sortedTracks.length > 0 && (
-                            <TrackRanking
-                                key={albumId}
-                                albumId={albumId}
-                                tracks={sortedTracks}
-                                getTrackLabel={(track) => (hasMultipleDiscs
-                                    ? `Track ${Number(track.discNumber) || 1}.${Number(track.trackNumber) || 1}`
-                                    : `Track ${Number(track.trackNumber) || 1}`)}
-                                formatDuration={formatTrackDuration}
-                            />
+                            <LazyChunkBoundary key={`ranking:${albumId}`} fallback={<AsyncState isLoading loadingMessage="Loading track ranking..." />}>
+                                <TrackRanking
+                                    key={albumId}
+                                    albumId={albumId}
+                                    tracks={sortedTracks}
+                                    getTrackLabel={(track) => (hasMultipleDiscs
+                                        ? `Track ${Number(track.discNumber) || 1}.${Number(track.trackNumber) || 1}`
+                                        : `Track ${Number(track.trackNumber) || 1}`)}
+                                    formatDuration={formatTrackDuration}
+                                />
+                            </LazyChunkBoundary>
                         )}
                     </section>
 
@@ -1331,12 +1335,14 @@ export function AlbumDetail()
                 <div className="review-modal-backdrop">
                     <div className="review-modal" role="dialog" aria-modal="true" aria-label={`Log a listen for ${album.title}`}>
                         <button className="review-modal-close" type="button" onClick={() => setIsListenModalOpen(false)} aria-label="Close listen form">×</button>
-                        <ListenForm key={albumId} album={album} onSubmitted={(listen) => {
-                            setIsListenModalOpen(false);
-                            // Logging a listen removes the album from the queue server-side.
-                            setQueueRefreshKey((key) => key + 1);
-                            if (activeAlbumIdRef.current === listen.albumId) setListenMessage(`Listen logged for ${listen.listenedOn}.`);
-                        }} />
+                        <LazyChunkBoundary key={`listen:${albumId}`} fallback={<AsyncState isLoading loadingMessage="Loading listen form..." />}>
+                            <ListenForm key={albumId} album={album} onSubmitted={(listen) => {
+                                setIsListenModalOpen(false);
+                                // Logging a listen removes the album from the queue server-side.
+                                setQueueRefreshKey((key) => key + 1);
+                                if (activeAlbumIdRef.current === listen.albumId) setListenMessage(`Listen logged for ${listen.listenedOn}.`);
+                            }} />
+                        </LazyChunkBoundary>
                     </div>
                 </div>
             )}

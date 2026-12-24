@@ -20,7 +20,7 @@ export function AlbumCover({ album, className = "" }) {
         return <span className={`signal-cover signal-cover-empty ${className}`}>No cover</span>;
     }
 
-    return <img className={`signal-cover ${className}`} src={cover} alt={`${title} cover`} loading="lazy" />;
+    return <img className={`signal-cover ${className}`} src={cover} alt={`${title} cover`} loading="lazy" decoding="async" />;
 }
 
 export function SignalPanel({ id, title, moreTo, moreLabel = "More", action, children }) {

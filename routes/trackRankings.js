@@ -11,19 +11,21 @@ function fail(res, error, fallback) {
   res.status(error.status || 500).json({ error: error.status ? error.message : fallback, ...(error.code && error.status ? { code: error.code } : {}) });
 }
 
+const RANKING_ALBUM_FIELDS = "_id albumId tracks.trackId tracks.title";
+
 // Standings for an album, plus the signed-in viewer's own ranking.
 // ?scope=circle limits standings to the viewer and people they follow.
 router.get("/album/:albumId", async (req, res) => {
   try {
     const scope = parseScope(req.query.scope);
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: RANKING_ALBUM_FIELDS, lean: true });
     res.json(await albumRankings(album, viewer(req), scope));
   } catch (error) { fail(res, error, "Failed to fetch track rankings"); }
 });
 
 router.put("/album/:albumId", auth, trackRankingMutationRateLimit, async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: RANKING_ALBUM_FIELDS, lean: true });
     requireTracklist(album);
     const rankedTrackIds = normalizeRankingInput(req.body, album);
     await saveRanking(req.userId, album, rankedTrackIds);
@@ -33,7 +35,7 @@ router.put("/album/:albumId", auth, trackRankingMutationRateLimit, async (req, r
 
 router.delete("/album/:albumId", auth, trackRankingMutationRateLimit, async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: RANKING_ALBUM_FIELDS, lean: true });
     await deleteRanking(req.userId, album);
     res.json(await albumRankings(album, req.userId));
   } catch (error) { fail(res, error, "Failed to delete track ranking"); }

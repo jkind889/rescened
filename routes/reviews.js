@@ -5,7 +5,7 @@ const Review = require("../models/Reviews");
 const AlbumCatalog = require("../models/AlbumCatalog");
 const Like = require("../models/Like");
 const Follow = require("../models/Follow");
-const { CATALOG_ALBUM_FIELDS, findAlbumByPublicId, normalizeCatalogAlbum } = require("./utils/albumCatalog");
+const { CATALOG_ALBUM_FIELDS, findAlbumByPublicId, leanQuery, normalizeCatalogAlbum } = require("./utils/albumCatalog");
 const {
   rankedAlbums,
   popularReviewRows,
@@ -55,7 +55,7 @@ async function likeStats(reviews, viewerId) {
       { $match: { targetType: "review", reviewId: { $in: objectIds } } },
       { $group: { _id: "$reviewId", likeCount: { $sum: 1 } } },
     ]),
-    viewerId ? Like.find({ targetType: "review", reviewId: { $in: objectIds }, userId: viewerId }, "reviewId") : [],
+    viewerId ? leanQuery(Like.find({ targetType: "review", reviewId: { $in: objectIds }, userId: viewerId }, "reviewId")) : [],
   ]);
   counts.forEach((row) => { const item = stats.get(String(row._id)); if (item) item.likeCount = Number(row.likeCount) || 0; });
   viewerLikes.forEach((row) => { const item = stats.get(String(plain(row).reviewId)); if (item) item.likedByViewer = true; });
@@ -65,31 +65,34 @@ async function serializeReviews(reviews, viewerId) {
   const sources = reviews.map(plain);
   const albumIds = [...new Set(sources.map((review) => String(review.albumCatalogId?._id || review.albumCatalogId || "")).filter(Boolean))];
   const [albums, authors, stats, comments] = await Promise.all([
-    albumIds.length ? AlbumCatalog.find({ _id: { $in: albumIds } }, CATALOG_ALBUM_FIELDS) : [],
+    albumIds.length ? leanQuery(AlbumCatalog.find({ _id: { $in: albumIds } }, CATALOG_ALBUM_FIELDS)) : [],
     lookupAuthors(sources.map((review) => review.userId).filter((id) => !Review.isDeletedAuthor(id))),
     likeStats(sources, viewerId),
     commentCounts(sources.map((review) => review._id)),
   ]);
   const albumMap = new Map(albums.map((album) => [String(album._id), normalizeCatalogAlbum(album)]));
-  return sources.map((review) => ({
-    reviewId: persistedReviewId(review),
-    userId: Review.isDeletedAuthor(review.userId) ? null : review.userId,
-    albumId: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId))?.albumId || "",
-    album: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId)) || null,
-    title: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId))?.title || "",
-    artistDisplayName: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId))?.artistDisplayName || "",
-    cover: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId))?.cover || "",
-    releaseYear: albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId))?.releaseYear || null,
-    reviewText: review.reviewText,
-    rating: review.rating,
-    date: review.date,
-    editedAt: review.editedAt || null,
-    author: Review.isDeletedAuthor(review.userId)
-      ? { ...DELETED_AUTHOR }
-      : authors.get(review.userId) || { userId: review.userId, username: DEFAULT_AUTHOR, imageUrl: "" },
-    ...(stats.get(String(review._id)) || { likeCount: 0, likedByViewer: false }),
-    commentCount: comments.get(String(review._id)) || 0,
-  }));
+  return sources.map((review) => {
+    const album = albumMap.get(String(review.albumCatalogId?._id || review.albumCatalogId)) || null;
+    return {
+      reviewId: persistedReviewId(review),
+      userId: Review.isDeletedAuthor(review.userId) ? null : review.userId,
+      albumId: album?.albumId || "",
+      album,
+      title: album?.title || "",
+      artistDisplayName: album?.artistDisplayName || "",
+      cover: album?.cover || "",
+      releaseYear: album?.releaseYear || null,
+      reviewText: review.reviewText,
+      rating: review.rating,
+      date: review.date,
+      editedAt: review.editedAt || null,
+      author: Review.isDeletedAuthor(review.userId)
+        ? { ...DELETED_AUTHOR }
+        : authors.get(review.userId) || { userId: review.userId, username: DEFAULT_AUTHOR, imageUrl: "" },
+      ...(stats.get(String(review._id)) || { likeCount: 0, likedByViewer: false }),
+      commentCount: comments.get(String(review._id)) || 0,
+    };
+  });
 }
 function rating(body) {
   const value = Number(body?.rating);
@@ -175,7 +178,7 @@ router.post("/review", auth, reviewCreateRateLimit, async (req, res) => {
     rejectClientOwnedReviewId(req.body);
     const key = creationKey(req);
     if (await serializeExistingCreation(res, req.userId, key)) return;
-    const album = await findAlbumByPublicId(req.body.albumId);
+    const album = await findAlbumByPublicId(req.body.albumId, { select: "_id albumId", lean: true });
     const fields = reviewFields(req.body);
     const review = await Review.create({ userId: req.userId, albumCatalogId: album._id, ...fields, creationKey: key });
     await notifyFollowers(review);
@@ -207,13 +210,13 @@ async function sendReviewPage(req, res, { match, scope, viewerId, searchable = f
       { $limit: feed.limit + 1 },
     ]).option({ maxTimeMS: REVIEW_SEARCH_TIMEOUT_MS });
   } else if (RATING_SORTS.has(feed.sort)) {
-    rows = await Review.find({ ...match, ...ratingCursorFilter(feed.cursor, feed.sort) })
+    rows = await leanQuery(Review.find({ ...match, ...ratingCursorFilter(feed.cursor, feed.sort) })
       .sort(ratingSortStage(feed.sort))
-      .limit(feed.limit + 1);
+      .limit(feed.limit + 1));
   } else {
-    rows = await Review.find({ ...match, ...recentCursorFilter(feed.cursor) })
+    rows = await leanQuery(Review.find({ ...match, ...recentCursorFilter(feed.cursor) })
       .sort({ date: -1, _id: -1 })
-      .limit(feed.limit + 1);
+      .limit(feed.limit + 1));
   }
   const hasNextPage = rows.length > feed.limit;
   const page = rows.slice(0, feed.limit);
@@ -257,7 +260,7 @@ router.delete("/review/user/:id", auth, reviewMutationRateLimit, async (req, res
 
 router.get("/review/album/:albumId", async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: "_id albumId", lean: true });
     await sendReviewPage(req, res, { match: { albumCatalogId: album._id }, scope: `album:${album.albumId}`, viewerId: viewer(req) });
   } catch (error) { res.status(error.status || 500).json({ error: error.status ? error.message : "Failed to fetch reviews", ...(error.code ? { code: error.code } : {}) }); }
 });
@@ -266,7 +269,7 @@ router.get("/review/album/:albumId", async (req, res) => {
 router.get("/review/:reviewId", async (req, res) => {
   try {
     const reviewId = assertReviewId(req.params.reviewId);
-    const review = await Review.findOne({ reviewId });
+    const review = await leanQuery(Review.findOne({ reviewId }));
     if (!review) return res.status(404).json({ error: "Review not found", code: "REVIEW_NOT_FOUND" });
     const [serialized] = await serializeReviews([review], viewer(req));
     if (!serialized?.album) return res.status(404).json({ error: "Review not found", code: "REVIEW_NOT_FOUND" });

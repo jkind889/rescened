@@ -6,7 +6,7 @@ const { savedUserCount } = require("./utils/boardLibrary");
 const Follow = require("../models/Follow");
 const Like = require("../models/Like");
 const Review = require("../models/Reviews");
-const { CATALOG_ALBUM_FIELDS, findAlbumByPublicId, normalizeCatalogAlbum } = require("./utils/albumCatalog");
+const { CATALOG_ALBUM_FIELDS, findAlbumByPublicId, leanQuery, normalizeCatalogAlbum } = require("./utils/albumCatalog");
 const { buildCatalogSearchQuery } = require("./utils/catalogSearch");
 const { albumTopTrack } = require("./utils/trackRankings");
 const { isArtistPagesEnabled, isGenresEnabled } = require("./utils/serverConfig");
@@ -55,13 +55,16 @@ function averageOf(ratings) {
   return ratings.length ? Math.round((ratings.reduce((total, value) => total + value, 0) / ratings.length) * 10) / 10 : null;
 }
 
+const SOCIAL_ALBUM_FIELDS = "_id albumId tracks.trackId tracks.title";
+const DETAIL_ALBUM_FIELDS = `${CATALOG_ALBUM_FIELDS} genres`;
+
 async function socialContext(album, viewerId) {
   const [savedCount, summary, viewerReview, topTrack, follows] = await Promise.all([
     savedUserCount(album._id),
     ratingSummary(album._id),
-    viewerId ? Review.findOne({ albumCatalogId: album._id, userId: viewerId }).sort({ date: -1, _id: -1 }) : null,
+    viewerId ? leanQuery(Review.findOne({ albumCatalogId: album._id, userId: viewerId }, "rating").sort({ date: -1, _id: -1 })) : null,
     albumTopTrack(album),
-    viewerId ? Follow.find({ followerId: viewerId }, "followingId") : [],
+    viewerId ? leanQuery(Follow.find({ followerId: viewerId }, "followingId")) : [],
   ]);
   let followedReviewers = [];
   let followedAlbumLikers = [];
@@ -69,8 +72,8 @@ async function socialContext(album, viewerId) {
     const followedIds = follows.map((follow) => plain(follow).followingId).filter((id) => id && id !== viewerId);
     if (followedIds.length) {
       const [reviews, likes] = await Promise.all([
-        Review.find({ albumCatalogId: album._id, userId: { $in: followedIds } }).sort({ date: -1, _id: -1 }),
-        Like.find({ targetType: "album", albumCatalogId: album._id, userId: { $in: followedIds } }),
+        leanQuery(Review.find({ albumCatalogId: album._id, userId: { $in: followedIds } }, "userId rating reviewId").sort({ date: -1, _id: -1 })),
+        leanQuery(Like.find({ targetType: "album", albumCatalogId: album._id, userId: { $in: followedIds } }, "userId")),
       ]);
       const userMap = await lookupAuthors([...reviews, ...likes].map((row) => plain(row).userId));
       // Reviews arrive newest first, so the first one per person is their latest.
@@ -104,7 +107,7 @@ router.get("/catalog", async (req, res) => {
     // collection metadata instead of counting every catalog document.
     const [total, rows] = await Promise.all([
       Object.keys(query).length ? AlbumCatalog.countDocuments(query) : AlbumCatalog.estimatedDocumentCount(),
-      AlbumCatalog.find(query, CATALOG_ALBUM_FIELDS).sort({ artistDisplayName: 1, title: 1 }).skip(skip).limit(pageLimit + 1),
+      leanQuery(AlbumCatalog.find(query, CATALOG_ALBUM_FIELDS).sort({ artistDisplayName: 1, title: 1 }).skip(skip).limit(pageLimit + 1)),
     ]);
     const albums = rows.slice(0, pageLimit);
     res.json({ results: albums.map(normalizeCatalogAlbum), page, limit: pageLimit, total, hasPreviousPage: page > 1, hasNextPage: rows.length > pageLimit });
@@ -113,14 +116,14 @@ router.get("/catalog", async (req, res) => {
 
 router.get("/album/:albumId/social", async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: SOCIAL_ALBUM_FIELDS, lean: true });
     res.json({ albumId: album.albumId, ...(await socialContext(album, getViewerId(req))) });
   } catch (error) { res.status(error.status || 500).json({ error: error.status ? error.message : "Failed to fetch album social context" }); }
 });
 
 router.get("/album/:albumId", async (req, res) => {
   try {
-    const album = await findAlbumByPublicId(req.params.albumId);
+    const album = await findAlbumByPublicId(req.params.albumId, { select: DETAIL_ALBUM_FIELDS, lean: true });
     const normalized = normalizeCatalogAlbum(album);
     const [genres, artistIds] = await Promise.all([
       isGenresEnabled() ? resolveAlbumGenres(album) : null,
