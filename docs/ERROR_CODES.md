@@ -1,8 +1,8 @@
 # Rescened error and status code reference
 
-Last reviewed: 2026-10-25
+Last reviewed: 2026-12-23
 
-This is the central reference for application-defined codes emitted by the Rescened HTTP API, browser client, provider adapters, operator commands, and retained reports. Codes are case-sensitive: for example, `MUSICBRAINZ_HYDRATION_FAILED` and `musicbrainz_hydration_failed` belong to different workflows.
+This is the central reference for application-defined codes emitted by the Rescened HTTP API, browser client, provider adapters, operator commands, and retained reports. Codes are case-sensitive: for example, `MUSICBRAINZ_INVALID_RELEASE_GROUP` and `invalid_musicbrainz_release_group` belong to different workflows.
 
 Update this file whenever a stable `code`, report reason, workflow status, or command exit meaning is added or changed. Do not add generic Node.js error numbers such as `ENOENT` or `EEXIST`, MongoDB driver codes such as `11000`, or arbitrary third-party error text; those are implementation details rather than Rescened contracts.
 
@@ -593,168 +593,6 @@ Source: [`scripts/importGenres.js`](../scripts/importGenres.js) and [`lib/genres
 
 Source: [`scripts/mergeGenres.js`](../scripts/mergeGenres.js) and [`lib/genres/merge.js`](../lib/genres/merge.js).
 
-## Community reconciliation command codes
-
-| Code | Meaning |
-| --- | --- |
-| `COMMUNITY_RECONCILIATION_FAILED` | Generic reconciliation failure. |
-| `INVALID_ARGUMENTS` | CLI flags are invalid, missing, or contradictory. |
-| `TARGET_CONFIRMATION_REQUIRED` | Apply was requested without `--confirm-target`. |
-| `REPORT_REQUIRED` | Apply was requested without an explicit reviewed report path. |
-| `REPORT_READ_FAILED` | The reviewed report cannot be read. |
-| `REPORT_NOT_REVIEWABLE` | The supplied artifact is not an eligible dry-run report. |
-| `REPORT_INVALID` | The reconciliation plan inside the report is invalid. |
-| `AMBIGUOUS_RECONCILIATION` | Historical records require operator review before apply. |
-| `TRANSACTION_UNAVAILABLE` | Transaction-capable MongoDB is unavailable. |
-| `CONCURRENT_RECONCILIATION` | A catalog row or submission changed after the reviewed plan was created. |
-| `TARGET_CONFIRMATION_FAILED` | `--confirm-target` does not equal the connected database. |
-| `MISSING_MONGO_URI` | `MONGO_URI` was not supplied. |
-| `RECONCILIATION_COMMITTED_SESSION_CLEANUP_FAILED` | Reconciliation committed, but session cleanup failed. Do not treat this as a rollback. |
-
-Source: [`scripts/reconcileCommunityPublication.js`](../scripts/reconcileCommunityPublication.js).
-
-## Review-ID migration command codes
-
-| Code | Meaning |
-| --- | --- |
-| `REVIEW_ID_MIGRATION_FAILED` | Generic review-ID migration failure. |
-| `INVALID_ARGUMENTS` | CLI flags are invalid, missing, or contradictory. |
-| `MISSING_MONGO_URI` | `MONGO_URI` was not supplied. |
-| `TARGET_CONFIRMATION_REQUIRED` | Apply was requested without `--confirm-target`. |
-| `TARGET_CONFIRMATION_FAILED` | The confirmed target does not match the connected database or collection. |
-| `REPORT_REQUIRED` | Apply was requested without an explicit reviewed report path. |
-| `REPORT_EXISTS` | A dry-run destination already exists and was not replaced. |
-| `REPORT_READ_FAILED` | The reviewed report cannot be read. |
-| `REPORT_CHECKSUM_MISSING` | The reviewed report’s adjacent SHA-256 artifact is missing. |
-| `REPORT_CHECKSUM_MISMATCH` | The reviewed report differs from its file checksum. |
-| `PLAN_CHECKSUM_MISMATCH` | The embedded canonical plan checksum differs. |
-| `REPORT_NOT_REVIEWABLE` | The artifact is not a review-ID dry-run report. |
-| `REPORT_INVALID` | The report’s identity mapping or batch structure is invalid. |
-| `UUID_GENERATION_FAILED` | The command could not generate a unique canonical UUID-v4 assignment. |
-| `BLOCKING_REVIEW_IDS` | Existing malformed or duplicate review IDs require operator review before apply. |
-| `TARGET_BASELINE_MISMATCH` | The reviews collection identity, documents, or planned ID state changed after dry run. |
-| `REVIEW_TARGET_DELETED` | A planned review was deleted before its ID could be assigned. |
-| `REVIEW_ID_CONFLICT` | A planned review acquired a different ID before assignment. |
-| `TRANSACTION_UNAVAILABLE` | A transaction-capable MongoDB deployment is unavailable. |
-| `REVIEW_ID_MIGRATION_COMMIT_OUTCOME_UNKNOWN` | MongoDB could not confirm a batch commit. Database changes may have committed; retain the report and progress artifact, then retry only after inspection. |
-| `REVIEW_ID_INDEX_CONTRACT_MISMATCH` | An existing `reviewId_1` index does not enforce the required unique full-field contract. |
-| `REVIEW_ID_UNIQUE_INDEX_FAILED` | The unique `reviewId_1` index could not be created. |
-| `REVIEW_ID_VERIFICATION_FAILED` | Post-apply UUID coverage, uniqueness, or index verification failed. Database changes may already be committed. |
-| `PROGRESS_READ_FAILED` | The durable apply-progress artifact cannot be read. |
-| `PROGRESS_PLAN_MISMATCH` | The durable apply-progress artifact belongs to another reviewed plan. |
-| `PROGRESS_WRITE_FAILED` | The initial apply-progress artifact could not be written before a database write. |
-| `REVIEW_ID_MIGRATION_COMMITTED_PROGRESS_WRITE_FAILED` | A batch or index was committed, but its durable progress update could not be written. Do not treat this as a rollback. |
-| `REVIEW_ID_MIGRATION_COMMITTED_SESSION_CLEANUP_FAILED` | A batch committed, but session cleanup failed. Do not treat this as a rollback. |
-| `REVIEW_ID_MIGRATION_COMMITTED_FAILED` | A database change committed before an otherwise uncategorized later failure. Do not treat this as a rollback. |
-
-Source: [`scripts/migrateReviewIds.js`](../scripts/migrateReviewIds.js). Apply is report-bound and may commit an earlier batch before a later batch, progress write, index build, or verification error. The command marks those failures as committed in its console output; retain the report and progress artifact before retrying.
-
-## Legacy migration codes
-
-### Runtime, plan, apply, and verification
-
-| Code | Meaning |
-| --- | --- |
-| `LEGACY_MIGRATION_FAILED` | Generic migration failure. |
-| `INVALID_ARGUMENTS` | CLI mode or flag combination is invalid. |
-| `MISSING_ENV` | A required migration URI or environment value is absent. |
-| `SOURCE_NAMESPACE_INVALID` | A source/target URI lacks an explicit safe database namespace, or the connected source is unexpected. |
-| `SOURCE_TARGET_COLLISION` | Source and target resolve to the same database. |
-| `INVALID_RUN_DIRECTORY` | The requested run directory is dangerously broad. |
-| `MIGRATION_LOCKED` | Another process owns the filesystem lock or database lease. |
-| `OVERRIDE_INVALID` | The override file, decision, provenance, or identifier is invalid. |
-| `INVENTORY_DRIFT` | Current source/target data no longer matches the stored inventory. |
-| `INVENTORY_REQUIRED` | A required sealed plan or inventory artifact cannot be read. |
-| `CLERK_IDENTITY_CHECK_FAILED` | Required Clerk identity verification failed. |
-| `BLOCKING_QUARANTINE` | Unresolved catalog/social conflicts prevent a safe plan. |
-| `PLAN_VALIDATION_FAILED` | Generated target documents fail schema or relationship validation. |
-| `PLAN_CHECKSUM_MISMATCH` | The supplied or embedded sealed-plan checksum differs. |
-| `INDEX_BUILD_FAILED` | A required index cannot be built or conflicts with the expected contract. |
-| `TARGET_CONFIRMATION_FAILED` | The named target differs from the connected database or sealed plan. |
-| `TARGET_BASELINE_MISMATCH` | The target database changed after planning. |
-| `TARGET_DRIFT` | A target key, ledger, or completed-batch state differs from the sealed plan. |
-| `BATCH_PRECONDITION_FAILED` | A batch's expected before-state no longer matches. |
-| `TRANSACTION_UNAVAILABLE` | Transaction-capable MongoDB is unavailable. |
-| `TRANSACTION_ROLLED_BACK` | A migration batch failed without committing. |
-| `APPLY_COMMITTED_REPORT_FAILED` | Migration committed, but the apply report could not be written. Do not rerun as though it rolled back. |
-| `APPLY_COMMITTED_VERIFICATION_FAILED` | Migration committed, but candidate verification failed. Reconcile the committed state. |
-| `RECONCILIATION_FAILED` | Candidate contents or migration ledger do not match the sealed plan. |
-| `RELATIONSHIP_INVALID` | Post-migration relationship verification found invalid references. |
-| `ARTIFACT_EXISTS` | A sealed artifact already exists and overwrite permission was not given. |
-
-### Catalog crosswalk and provider issues
-
-| Code | Meaning |
-| --- | --- |
-| `BLOCKING_SOCIAL_ALBUM` | Social records depend on an album that was neither created nor safely reused. |
-| `MANUAL_REVIEW_REQUIRED` | Catalog identity cannot be resolved automatically. |
-| `MISSING_RELEASE_GROUP` | No release-group identity can be established. |
-| `MUSICBRAINZ_URL_LOOKUP_FAILED` | MusicBrainz URL relationship lookup failed. |
-| `MUSICBRAINZ_RELEASE_LOOKUP_FAILED` | Release hydration failed. |
-| `MUSICBRAINZ_RELEASE_GROUP_LOOKUP_FAILED` | Release-group hydration failed. |
-| `MUSICBRAINZ_RELEASE_GROUP_NOT_FOUND` | MusicBrainz has no usable release-group record for the identity. |
-| `TARGET_REFERENCE_CONFLICT` | Multiple target albums claim the same MusicBrainz reference. |
-| `AMBIGUOUS_EDITION` | Candidate editions have incompatible tracklists and require a decision. |
-
-### Social transform issues
-
-| Code | Meaning |
-| --- | --- |
-| `UNRESOLVED_REVIEW_ALBUM` | A legacy review cannot be mapped to a catalog album. |
-| `INVALID_REVIEW` | A legacy review lacks valid required data. |
-| `TARGET_REVIEW_CONFLICT` | The target review identity is already occupied incompatibly. |
-| `UNRESOLVED_BOARD_ITEM` | A board item cannot resolve both its board and album. |
-| `INVALID_FOLLOW` | A follow record is malformed. |
-| `ORPHAN_REVIEW_LIKE` | A review like references a missing review and is archived. |
-| `UNRESOLVED_ALBUM_LIKE` | An album like cannot resolve its album or user. |
-| `INVALID_NOTIFICATION` | A notification has invalid actors, recipient, or type. |
-| `ORPHAN_REVIEW_NOTIFICATION` | A review-like notification references a missing review and is archived. |
-| `INVALID_PROFILE` | A profile lacks a usable user identity. |
-
-### MusicBrainz hydration and mapped metadata issues
-
-| Code | Meaning |
-| --- | --- |
-| `MUSICBRAINZ_INVALID_ARTIST_CREDIT` | Hydrated artist credits lack valid artist identities. |
-| `MUSICBRAINZ_INVALID_RELEASE_GROUP` | Hydrated release-group identity/title is invalid. |
-| `MUSICBRAINZ_INVALID_MBID` | A release or release-group MBID is invalid. |
-| `MUSICBRAINZ_RELEASE_GROUP_MISMATCH` | A hydrated release belongs to a different release group. |
-| `MUSICBRAINZ_CACHE_LOCKED` | Another process owns the provider-cache lock. |
-| `MUSICBRAINZ_ID_MISMATCH` | A cached or live response identity differs from the requested identity. |
-| `MUSICBRAINZ_HYDRATION_FAILED` | A live provider hydration request failed. |
-| `INVALID_DISC_POSITION` | A medium/disc number is invalid. |
-| `INVALID_TRACK_POSITION` | A track number is invalid. |
-| `MISSING_TRACK_TITLE` | A hydrated track has no title. |
-| `INVALID_TRACK_DURATION` | A track duration is missing, negative, or nonnumeric. |
-| `TRACKLIST_TOO_LARGE` | The mapped tracklist exceeds the model limit. |
-| `DUPLICATE_TRACK_POSITION` | More than one track claims the same disc/track position. |
-| `MULTIPLE_LABELS` | A release exposes multiple labels and cannot be reduced automatically. |
-
-### Target validation issues
-
-| Code | Meaning |
-| --- | --- |
-| `FORBIDDEN_LEGACY_FIELD` | An active target document still contains a prohibited generation-1/provider field. |
-| `MODEL_VALIDATION_FAILED` | A target document fails its Mongoose model validation. |
-| `DUPLICATE_ALBUM_ID` | More than one album has the same public `albumId`. |
-| `DUPLICATE_EXTERNAL_REFERENCE` | More than one catalog row owns the same external identity. |
-| `DUPLICATE_TRACK_ID` | A catalog album repeats a public `trackId`. |
-| `DUPLICATE_TRACK_POSITION` | A catalog album repeats a disc/track position. |
-| `DUPLICATE_DEFAULT_BOARD` | A user has more than one default board. |
-| `DANGLING_BOARD` | A board item references a missing board. |
-| `BOARD_OWNER_MISMATCH` | A board item's user differs from the board owner. |
-| `DANGLING_ALBUM` | A board item or review references a missing catalog album. |
-| `DUPLICATE_BOARD_ITEM` | A board contains the same album more than once. |
-| `DANGLING_REVIEW` | A notification references a missing review. |
-| `INVALID_LIKE_TARGET` | A like has neither a valid album nor a valid review target. |
-| `DUPLICATE_LIKE` | A user has duplicate likes for one target. |
-| `DUPLICATE_FAVORITE_RANK` | A profile repeats a favorite-album rank. |
-| `DANGLING_FAVORITE` | A profile favorite references a missing album. |
-| `DANGLING_PINNED_REVIEW` | A profile references a missing pinned review. |
-| `DANGLING_PINNED_BOARD` | A profile references a missing pinned board. |
-
-Source: [`lib/legacyMigration`](../lib/legacyMigration) and [`scripts/migrateLegacyDatabase.js`](../scripts/migrateLegacyDatabase.js). See [Legacy data migration workflow](./LEGACY_DATA_MIGRATION_WORKFLOW.md) before acting on any migration code.
-
 ## Workflow statuses and command exit codes
 
 These are not error codes, but they frequently appear beside them in API responses and reports.
@@ -770,8 +608,6 @@ These are not error codes, but they frequently appear beside them in API respons
 | Artist identity backfill album | `applied`, `already_applied`, `conflict` |
 | Import action | `inserted`, `refreshed`, `unchanged` |
 | Genre seed plan | `create`, `unchanged`, `drift`, `conflicts` |
-| Migration catalog action | `created`, `reused`, `quarantined`, `archived` |
-| Migration ledger | `running`, `completed` |
 
 Operator commands use these process exit meanings unless their maintained runbook states otherwise:
 
@@ -785,10 +621,7 @@ Operator commands use these process exit meanings unless their maintained runboo
 
 - `CATALOG_TARGET_NOT_FOUND` is a creation-time `404`; `CATALOG_TARGET_MISSING` is a stale-workflow `409`.
 - `REVISION_CONFLICT` is contributor-revision specific; `STATE_CONFLICT` is the general conditional-write conflict.
-- Uppercase `MUSICBRAINZ_INVALID_RELEASE_GROUP`, `MUSICBRAINZ_HYDRATION_FAILED`, and `MUSICBRAINZ_INVALID_MBID` are interactive-search or migration diagnostics. Lowercase `invalid_musicbrainz_release_group`, `musicbrainz_hydration_failed`, and `invalid_release_group_mbid` belong to catalog-fetch reports.
-- `MISSING_ENV` belongs to the sealed legacy migration workflow. Other operator commands use `MISSING_MONGO_URI`.
-- `RECONCILIATION_FAILED` verifies a sealed legacy migration; `COMMUNITY_RECONCILIATION_FAILED` is the community-publication metadata reconciler.
-- `DANGLING_ALBUM` covers both board-item and review relationships. `DANGLING_REVIEW` covers notification-to-review relationships.
+- Uppercase `MUSICBRAINZ_INVALID_RELEASE_GROUP` is an interactive-search diagnostic. Lowercase `invalid_musicbrainz_release_group`, `musicbrainz_hydration_failed`, and `invalid_release_group_mbid` belong to catalog-fetch reports.
 
 ## Maintenance checklist
 

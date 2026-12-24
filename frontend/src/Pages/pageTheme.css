@@ -1,0 +1,687 @@
+/* Page backgrounds, panels, headings, and controls shared by the search, album,
+   board, profile, review, and notification routes but not used on the home page. */
+
+.boards-header h1,
+.boards-empty h1,
+.board-detail-header h1 {
+  margin: 0;
+  color: #ffffff;
+  font-size: clamp(2.2rem, 6vw, 4.2rem);
+  line-height: 0.95;
+}
+
+.board-create-form input::placeholder,
+.board-detail-actions input::placeholder,
+.board-save-create input::placeholder {
+  color: #9f9fa6;
+}
+
+.board-create-form button:disabled,
+.board-title-form button:disabled,
+.board-save-create button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.boards-error {
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.boards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 1.2rem;
+}
+
+.board-card {
+  display: grid;
+  gap: 0.55rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.board-preview-grid[data-layout="pair"],
+.board-preview-grid[data-layout="quad"] {
+  grid-template-columns: 1fr 1fr;
+}
+
+.board-back-link {
+  color: #ffffff;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.board-album-card img,
+.board-album-card .card-link > span {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #111111;
+  color: #9f9fa6;
+}
+
+.board-album-row img,
+.board-album-row span {
+  display: grid;
+  place-items: center;
+  width: 58px;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #111111;
+  color: #9f9fa6;
+  font-size: 0.72rem;
+}
+
+@media (max-width: 760px) {
+  .board-create-form,
+  .board-title-form,
+  .board-detail-actions,
+  .board-save-create {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+.search-view-toggle.profile-view-toggle button {
+  border-radius: 0;
+  color: var(--search-muted);
+  font-family: var(--app-font);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.album-detail-page {
+  width: min(100%, 980px);
+  margin: 0 auto;
+  padding: 2.2rem 0 3rem;
+  color: #ffffff;
+  background: #000000;
+}
+
+.album-poster-image,
+.album-poster-fallback {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+}
+
+.album-poster-fallback {
+  display: grid;
+  place-items: center;
+  color: #94a3b8;
+  background: #111111;
+}
+
+.album-side-action span {
+  color: #a8b3c2;
+  font-size: 1.55rem;
+  line-height: 1;
+}
+
+.album-side-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.album-tab {
+  min-height: 48px;
+  padding: 0.7rem 0.7rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: #a8b3c2;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-transform: capitalize;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 160ms ease, border-color 160ms ease;
+}
+
+.album-tab:hover {
+  border-bottom-color: rgba(148, 163, 184, 0.35);
+  color: #f8fafc;
+}
+
+.album-tab-active {
+  border-bottom-color: #f8fafc;
+  color: #f8fafc;
+}
+
+.review-form-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.review-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-bottom: 1rem;
+}
+
+.review-form-field span {
+  color: var(--app-muted);
+}
+
+.review-form-field textarea {
+  resize: vertical;
+}
+
+.review-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.board-save-modal-header h2,
+.board-save-modal-header p,
+.board-save-message {
+  margin: 0;
+}
+
+.board-save-modal-header p,
+.board-save-message {
+  color: var(--app-muted);
+}
+
+.review-modal .review-form-card {
+  padding-top: 2.5rem;
+}
+
+.review-action-message {
+  margin: 0 0 0.75rem;
+  color: #fca5a5;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.review-modal-close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 1;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+
+.like-message {
+  max-width: 13rem;
+  color: #fca5a5;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.review-dispatches-page {
+  width: min(100%, 860px);
+}
+
+.notifications-header h1 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.notification-row:last-child {
+  border-bottom: 0;
+}
+
+.notification-row:hover {
+  background: rgba(248, 250, 252, 0.06);
+  color: #f8fafc;
+}
+
+.reviews-section {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.reviews-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.reviews-section-header h1,
+.reviews-section-header h2 {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.review-edit-field input:focus,
+.review-edit-field textarea:focus {
+  border-color: rgba(248, 250, 252, 0.72);
+  outline: none;
+}
+
+.review-edit-error {
+  margin: 0;
+  color: #fca5a5;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.popular-album-card:hover {
+  border-color: #94a3b8;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  transform: translateY(-2px);
+}
+
+.popular-album-cover {
+  width: 84px;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  object-fit: cover;
+  background: #e2e8f0;
+}
+
+.profile-page {
+  width: min(100%, 980px);
+  margin: 0 auto;
+  padding: 2.2rem 0 3rem;
+  overflow-x: visible;
+  background: transparent;
+}
+
+.profile-tab:hover {
+  border-bottom-color: rgba(148, 163, 184, 0.35);
+  color: #f8fafc;
+}
+
+.profile-tab-active {
+  background: transparent;
+  border-bottom-color: #f8fafc;
+  color: #f8fafc;
+}
+
+.profile-panel,
+.profile-empty-state,
+.profile-review-card,
+.profile-album-card,
+.profile-settings-panel {
+  padding: 1rem;
+}
+
+.profile-activity-item:hover,
+.profile-album-card:hover {
+  border-color: rgba(248, 250, 252, 0.34);
+  background: rgba(12, 12, 12, 0.92);
+  transform: translateY(-1px);
+}
+
+.profile-cover,
+.profile-cover-fallback {
+  width: 58px;
+  aspect-ratio: 1 / 1;
+  border-radius: 6px;
+}
+
+.profile-cover {
+  object-fit: cover;
+  background: #111111;
+}
+
+.profile-cover-fallback {
+  display: grid;
+  place-items: center;
+  padding: 0.35rem;
+  background: #111111;
+  color: #a8b3c2;
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.profile-view-toggle button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9fb0c4;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.profile-view-toggle button:hover,
+.profile-view-toggle-active {
+  background: rgba(248, 250, 252, 0.12);
+  color: #f8fafc;
+}
+
+.profile-saved-row:hover {
+  border-color: rgba(248, 250, 252, 0.34);
+  background: rgba(12, 12, 12, 0.92);
+  transform: translateY(-1px);
+}
+
+.profile-sidebar-activity-row:hover {
+  border-color: rgba(248, 250, 252, 0.34);
+  background: rgba(12, 12, 12, 0.92);
+  transform: translateY(-1px);
+}
+
+.profile-network-page {
+  width: min(100%, 980px);
+  margin: 0 auto;
+  padding: 2.2rem 0 3rem;
+  background: #000000;
+  color: #f8fafc;
+}
+
+.profile-network-header h1 {
+  margin: 0;
+  font-size: clamp(1.9rem, 3vw, 2.35rem);
+  line-height: 1;
+}
+
+.profile-network-row:hover {
+  border-color: rgba(248, 250, 252, 0.38);
+  background: rgba(12, 12, 12, 0.94);
+  color: inherit;
+  transform: translateY(-1px);
+}
+
+.edit-profile-page {
+  display: grid;
+  gap: 1.25rem;
+  width: min(100%, 980px);
+  margin: 0 auto;
+  padding: 2.2rem 0 3rem;
+  background: #000000;
+  color: #f8fafc;
+}
+
+.edit-profile-header h1 {
+  margin: 0.2rem 0 0;
+  color: #f8fafc;
+  font-size: clamp(1.75rem, 3vw, 2.5rem);
+  line-height: 1;
+}
+
+.edit-profile-field input:focus,
+.edit-profile-field select:focus,
+.edit-profile-field textarea:focus {
+  border-color: rgba(248, 250, 252, 0.64);
+  box-shadow: 0 0 0 2px rgba(248, 250, 252, 0.08);
+  outline: none;
+}
+
+.edit-profile-error {
+  color: #fca5a5;
+  font-weight: 700;
+}
+
+.edit-profile-selected-album:hover,
+.edit-profile-search-result:hover {
+  border-color: rgba(248, 250, 252, 0.34);
+  background: rgba(12, 12, 12, 0.92);
+  transform: translateY(-1px);
+}
+
+.edit-profile-cover,
+.edit-profile-cover-fallback {
+  width: 58px;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+}
+
+.edit-profile-cover {
+  object-fit: cover;
+  background: #111111;
+}
+
+.edit-profile-cover-fallback {
+  display: grid;
+  place-items: center;
+  padding: 0.35rem;
+  background: #111111;
+  color: #a8b3c2;
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .album-detail-page {
+    width: 100%;
+    padding: 1.25rem 0 2rem;
+  }
+
+  .reviews-section-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+/* Shared route treatment */
+.search-results-page,
+.album-detail-page,
+.reviews-page,
+.notifications-page,
+.boards-page,
+.board-detail-page,
+.profile-page,
+.profile-network-page,
+.edit-profile-page {
+  box-sizing: border-box;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-family: var(--app-font);
+}
+
+.album-detail-page,
+.reviews-page,
+.notifications-page,
+.boards-page,
+.board-detail-page,
+.profile-page,
+.profile-network-page,
+.edit-profile-page {
+  padding: 3rem clamp(18px, 4vw, 48px) 4rem;
+}
+
+.profile-page,
+.album-detail-page,
+.reviews-page,
+.edit-profile-page,
+.profile-network-page {
+  width: min(100%, 1080px);
+}
+
+.boards-header h1,
+.boards-empty h1,
+.board-detail-header h1,
+.reviews-section-header h1,
+.reviews-section-header h2,
+.notifications-header h1,
+.profile-network-header h1,
+.edit-profile-header h1 {
+  color: var(--app-accent);
+  font-family: var(--app-display-font);
+  font-size: clamp(3.6rem, 10vw, 8rem);
+  font-stretch: condensed;
+  font-weight: 100;
+  letter-spacing: -0.08em;
+  line-height: 0.78;
+  text-transform: uppercase;
+  transform: scaleX(0.95);
+  transform-origin: bottom left;
+}
+
+.profile-activity-item:hover,
+.profile-album-card:hover,
+.profile-pin-card:hover,
+.profile-favorite-card:hover,
+.profile-saved-row:hover,
+.profile-sidebar-activity-row:hover,
+.profile-network-row:hover,
+.edit-profile-selected-album:hover,
+.edit-profile-search-result:hover,
+.notification-row:hover,
+.popular-album-card:hover,
+.board-card:hover .board-preview-grid,
+.board-album-card:hover,
+.board-album-row:hover {
+  border-color: var(--app-accent);
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: none;
+  transform: translateX(-4px);
+}
+
+.board-create-form input:focus,
+.board-title-form input:focus,
+.board-detail-actions input:focus,
+.board-save-create input:focus,
+.review-form-field input:focus,
+.review-form-field textarea:focus,
+.review-edit-field input:focus,
+.review-edit-field textarea:focus,
+.edit-profile-field input:focus,
+.edit-profile-field select:focus,
+.edit-profile-field textarea:focus {
+  border-color: var(--app-accent);
+  box-shadow: inset 0 0 0 1px var(--app-accent);
+  outline: none;
+}
+
+.album-tab,
+.profile-tab,
+.profile-view-toggle button {
+  border-radius: 0;
+  color: var(--app-muted);
+  font-family: var(--app-font);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.album-tab:hover,
+.profile-tab:hover,
+.profile-view-toggle button:hover,
+.album-tab-active,
+.profile-tab-active,
+.profile-view-toggle-active {
+  border-bottom-color: var(--app-accent);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
+
+.profile-cover,
+.profile-cover-fallback,
+.profile-pin-card .board-preview-grid,
+.edit-profile-cover,
+.edit-profile-cover-fallback,
+.review-card-image,
+.review-card-image-fallback,
+.popular-album-cover,
+.popular-album-cover-fallback,
+.board-album-card img,
+.board-album-card .card-link > span,
+.board-album-row img,
+.board-album-row span,
+.album-poster-fallback {
+  border-radius: 0;
+  background: var(--app-surface);
+}
+
+.boards-error,
+.edit-profile-error,
+.review-edit-error,
+.review-action-message,
+.like-message {
+  color: var(--app-danger);
+}
+
+@media (max-width: 640px) {
+  .album-detail-page,
+  .reviews-page,
+  .notifications-page,
+  .boards-page,
+  .board-detail-page,
+  .profile-page,
+  .profile-network-page,
+  .edit-profile-page {
+    padding: 2rem 18px 3rem;
+  }
+
+  .boards-header h1,
+  .boards-empty h1,
+  .board-detail-header h1,
+  .reviews-section-header h1,
+  .reviews-section-header h2,
+  .notifications-header h1,
+  .profile-network-header h1,
+  .edit-profile-header h1 {
+    font-size: clamp(3.2rem, 22vw, 5.8rem);
+  }
+}
+
+.search-results-header h2,
+.boards-header h1,
+.reviews-section-header h1,
+.notifications-header h1,
+.profile-network-header h1,
+.edit-profile-header h1 {
+  display: none;
+}
+
+.listen-source-label,
+.listen-form-notice {
+  color: #9fb0c4;
+  font-size: 0.72rem;
+}
+
+.share-button:hover,
+.review-share-button:hover,
+.board-share-button:hover,
+.profile-share-button:hover,
+.pick-album-button:hover:not(:disabled),
+.board-description-form button:hover:not(:disabled) {
+  border-color: var(--app-accent);
+  color: var(--app-text);
+}
+
+.board-card .board-card-description,
+.board-detail-header .board-description {
+  color: var(--app-soft);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.board-card .board-card-description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 0.85rem;
+}

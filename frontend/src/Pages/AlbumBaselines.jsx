@@ -4,6 +4,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import BaselineReviewPanel from "../Components/Community/BaselineReviewPanel.jsx";
 import { API_BASE_URL } from "../config/api.js";
 import { communityErrorFrom, requestCommunityJson } from "../features/community/community.js";
+import "../features/community/community.css";
+import "../features/lastfm/mappings.css";
 
 const BASE_PATH = "/moderation/album-baselines";
 const QUEUE_VIEWS = {

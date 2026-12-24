@@ -16,10 +16,6 @@ const {
   serializeSubmission,
 } = require("../routes/utils/submissions");
 const { approveAlbumSubmission } = require("../routes/utils/approval");
-const {
-  buildPlan: buildReconciliationPlan,
-  parseArgs: parseReconciliationArgs,
-} = require("../scripts/reconcileCommunityPublication");
 
 const originals = {
   startSession: mongoose.startSession,
@@ -193,40 +189,6 @@ test("approved feed is anonymous, current-catalog based, and advances past corru
   assert.equal(serializeApprovedFeedItem(corrupt), null);
   assert.equal(serializeApprovedFeedItem({ ...valid, submissionId: "not-a-public-id" }), null);
   assert.equal(decodeApprovedCursor(encodeApprovedCursor(valid.approvedAt, valid._id)).id, String(valid._id));
-});
-
-test("community reconciliation is dry-run-first and refuses ambiguous approval history", () => {
-  const album = targetAlbum({ catalogRevision: undefined });
-  delete album.catalogRevision;
-  const submission = {
-    _id: new mongoose.Types.ObjectId(),
-    submissionId: crypto.randomUUID(),
-    submissionType: "new_album",
-    status: "approved",
-    approvedAt: null,
-    approvalPublicationType: null,
-    approvedAlbumCatalogId: album,
-    moderationHistory: [{ action: "approved", createdAt: new Date("2026-09-02T10:00:00.000Z") }],
-  };
-  const plan = buildReconciliationPlan({
-    albums: [album],
-    submissions: [submission],
-    now: new Date("2026-09-02T12:00:00.000Z"),
-  });
-  assert.equal(plan.counts.catalogRevisionInitializations, 1);
-  assert.equal(plan.counts.approvalMetadataUpdates, 1);
-  assert.equal(plan.ambiguous.length, 0);
-  assert.equal(parseReconciliationArgs([]).dryRun, true);
-  assert.throws(
-    () => parseReconciliationArgs(["--apply", "--confirm-target", "rescened"]),
-    /reviewed dry-run report/,
-  );
-
-  const ambiguous = buildReconciliationPlan({
-    albums: [targetAlbum({ catalogRevision: 2 })],
-    submissions: [{ ...submission, moderationHistory: [] }],
-  });
-  assert.equal(ambiguous.counts.ambiguous, 1);
 });
 
 test("correction approval patches selected fields once and records the application partition", async () => {

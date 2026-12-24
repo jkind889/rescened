@@ -46,7 +46,7 @@ test('artist discography paging, filters, and unmount cancel in-flight requests'
     await fs.writeFile(path.join(directory, 'index.html'), '<!doctype html><html><head><title>Discography fixture</title><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/entry.jsx"></script></body></html>');
     await fs.writeFile(path.join(directory, 'stub.js'), stub);
     // The real app, community, and artist styles, so the overflow check tests actual layout.
-    const styles = ['src/reset.css', 'src/index.css', 'src/App.css', 'src/Components/Community/GenreSuggestion.css', 'src/features/artists/ArtistPage.css']
+    const styles = ['src/reset.css', 'src/index.css', 'src/App.css', 'src/features/search/search.css', 'src/Components/Community/GenreSuggestion.css', 'src/features/artists/ArtistPage.css']
       .map((file) => `import ${JSON.stringify(path.join(frontend, file))};`).join(' ');
     await fs.writeFile(path.join(directory, 'entry.jsx'), `import './stub.js'; ${styles} import React, { useState } from 'react'; import { createRoot } from 'react-dom/client'; import { MemoryRouter } from 'react-router-dom';
 import ArtistDiscography from ${JSON.stringify(path.join(frontend, 'src/features/artists/ArtistDiscography.jsx'))};

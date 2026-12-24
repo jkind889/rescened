@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { API_BASE_URL } from "../config/api";
 import { communityErrorFrom, formatCommunityDate, requestCommunityJson } from "../features/community/community.js";
 import { fetchTopLevelGenres } from "../features/community/genres.js";
+import "../features/community/community.css";
 import "../Components/Community/GenreSuggestion.css";
 
 const BASE_PATH = "/moderation/genres";

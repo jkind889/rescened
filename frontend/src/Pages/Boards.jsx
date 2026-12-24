@@ -5,6 +5,8 @@ import { useAuth } from "@clerk/react";
 import AsyncState from "../Components/Loading/AsyncState";
 import BoardPreview from "../Components/BoardPreview";
 import PickAlbum from "../Components/PickAlbum";
+import "./pageTheme.css";
+import "../features/boards/boardPages.css";
 
 export function Boards() {
   const { getToken, isSignedIn } = useAuth();

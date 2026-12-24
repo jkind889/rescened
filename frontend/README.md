@@ -15,6 +15,12 @@ The React Compiler is not enabled on this template because of its impact on dev 
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
 
+## Where styles go
+
+`src/App.css` loads on every page, so it holds design tokens, the navbar, shared controls, modals, and home-page styles. Styles for one route or feature live beside it and are imported by each route that uses them, for example `src/Pages/Account.css` or `src/features/community/suggestions.css`. `src/Pages/pageTheme.css` holds styles shared by most routes except the home page.
+
+Route stylesheets stay loaded after the visitor leaves the route, and their load order depends on where they went first. When two rules can match the same element with equal specificity and set the same property, keep both in one file, or keep the earlier one in `App.css`.
+
 ## Authoring patch notes
 
 The public patch notes page is available at `/patch-notes` from the navbar. Add entries to [`src/content/patchNotes.json`](src/content/patchNotes.json), which must remain an array of objects with this shape:

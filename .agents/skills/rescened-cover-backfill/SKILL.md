@@ -3,8 +3,8 @@ name: rescened-cover-backfill
 description: >-
   Dry-run, review, explicitly apply, and verify Rescened missing-cover
   backfills from exact MusicBrainz/Cover Art Archive identities. Use for blank
-  catalog artwork only; not manual replacement, broad imports, arbitrary
-  enrichment, or legacy migration.
+  catalog artwork only; not manual replacement, broad imports, or
+  arbitrary enrichment.
 ---
 
 # Rescened cover backfill

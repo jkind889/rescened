@@ -1,6 +1,6 @@
 # Phase 2 Community Album Submissions
 
-Status: Phase 2 submissions, approved feed, catalog corrections, reconciliation workflow, and the contributor/moderator UI slices implemented; final verification and production rollout remain deployment tasks
+Status: Phase 2 submissions, approved feed, catalog corrections, and the contributor/moderator UI slices implemented; final verification and production rollout remain deployment tasks
 
 Last reviewed: 2026-09-02
 
@@ -44,7 +44,7 @@ The implementation is centered on:
 | Advisory catalog and active-submission duplicate signals | Implemented |
 | Moderator queue, detail, authorization boundary, and commands | Implemented |
 | Idempotent approval and immediate `AlbumCatalog` publication | Implemented |
-| Public approved-submission feed | Anonymous cursor API, current-catalog serializer, reconciliation command, and standalone public page implemented |
+| Public approved-submission feed | Anonymous cursor API, current-catalog serializer, and standalone public page implemented |
 | Moderator-approved catalog corrections | Aggregate, contributor API, moderator diff/field selection, guarded transactional patch, and catalog revision guards implemented |
 | Contributor and moderator UI | New-album workflow plus correction editor, stale-diff review, field selection, and approved-feed page implemented |
 
@@ -552,17 +552,17 @@ The optional integration suite uses a MongoMemoryReplSet for real transaction, i
 - Pagination cursors are opaque base64url JSON but are not signed. Tampering can only move the caller's pagination position because every query independently enforces `submittedByUserId`.
 - Submission and moderator route tests use mocked persistence for fast contract coverage. `npm run test:integration` runs the replica-set-backed transaction, rollback, provenance, and concurrency checks; the normal `npm test` run skips them unless `RUN_MONGO_INTEGRATION=true` is supplied.
 - Public-exclusion behavior follows structurally from never writing a pending submission into `AlbumCatalog`; the integration suite verifies that pending metadata has no catalog row before approval.
-- Existing catalog rows and historical approvals are reconciled with the dry-run-first `db:reconcile-community-state` command before enabling the public feed or correction submissions. Runtime defaults are not a substitute for this data check.
+- Existing catalog rows and historical approvals were reconciled in every environment with a one-time command that has since been retired. Runtime defaults do not supply a missing `catalogRevision`, `approvedAt`, or `approvalPublicationType`.
 - The approved feed and correction workflows have standalone React presentation, while attribution remains intentionally anonymous and correction conflicts remain server-authoritative.
 - The shared approval normalizer accepts the union of fields needed by both approval modes, then the server-owned `submissionType` branch rejects `applyFields` for new-album approvals and rejects album/duplicate controls for corrections.
 
 ## Phase 2 exit gate
 
-The core Phase 2 backend is complete when the moderator route tests and transaction-backed create/link approval tests pass, and pending, needs-changes, rejected, duplicate, and withdrawn submissions remain absent from public catalog and social queries. Feed/correction rollout additionally requires the focused and integration coverage below, a reviewed reconciliation report, deployed indexes, and the feature flags enabled in the intended environment. Production index rollout remains a deployment task.
+The core Phase 2 backend is complete when the moderator route tests and transaction-backed create/link approval tests pass, and pending, needs-changes, rejected, duplicate, and withdrawn submissions remain absent from public catalog and social queries. Feed/correction rollout additionally requires the focused and integration coverage below, deployed indexes, and the feature flags enabled in the intended environment. Production index rollout remains a deployment task.
 
 ## Approved-feed and catalog-correction extensions
 
-The sections below define the backend contract now represented in the aggregate, routes, serializers, approval service, reconciliation command, and React surfaces. The create/link distinction remains authoritative: selecting `albumId` on a new-album approval only links. Catalog changes require a separate `catalog_correction` submission and explicit applied fields.
+The sections below define the backend contract now represented in the aggregate, routes, serializers, approval service, and React surfaces. The create/link distinction remains authoritative: selecting `albumId` on a new-album approval only links. Catalog changes require a separate `catalog_correction` submission and explicit applied fields.
 
 ### Decision summary
 
@@ -604,7 +604,7 @@ Stable feed ordering uses explicit server-authored fields on `AlbumSubmission`:
 
 Both fields are required only when status is `approved` and cannot be client-authored. New approvals set them inside the approval transaction, and idempotent retries preserve their original values. The feed sorts by `{ approvedAt: -1, _id: -1 }`, uses an opaque base64url cursor containing those ordering values, and is backed by `{ status: 1, approvedAt: -1, _id: -1 }`.
 
-Before enabling the feed over an existing database, run a reviewed reconciliation that derives `approvedAt` from the single appended `approved` moderation event and classifies historical approvals as created or linked from durable catalog provenance. Ambiguous or inconsistent records are reported for review rather than guessed. This is a bounded schema reconciliation, not permission to rewrite submission history.
+Approvals that predate these fields were reconciled once: `approvedAt` came from the single appended `approved` moderation event, and the publication type from durable catalog provenance. A record that still lacks either field is an integrity problem to investigate, not a reason to rewrite submission history.
 
 Do not use submission `updatedAt` or catalog `createdAt` as an approval-time substitute. Future catalog corrections and maintenance can change those timestamps without representing a new approval.
 
@@ -650,7 +650,7 @@ Example response:
 
 The `album` value uses the same normalized public representation as album detail. If an album is corrected after an earlier approval, older feed items intentionally show its current display metadata. The event timestamp and publication type remain historical facts.
 
-A dangling or malformed approved catalog reference is an integrity error. For each request, the route reads at most `limit + 1` ordered submission rows, inspects at most the first `limit`, omits invalid populated items, and bases `nextCursor` on the last inspected row rather than the last emitted item. A page may therefore contain fewer than `limit` items, including zero, while a non-null cursor still advances past corrupt rows. The extra row determines whether another page exists. Each omission records structured server-side diagnostics without request credentials or private submission data. Reconciliation and integration tests must treat such records as failures even though one corrupt row does not take down the public feed.
+A dangling or malformed approved catalog reference is an integrity error. For each request, the route reads at most `limit + 1` ordered submission rows, inspects at most the first `limit`, omits invalid populated items, and bases `nextCursor` on the last inspected row rather than the last emitted item. A page may therefore contain fewer than `limit` items, including zero, while a non-null cursor still advances past corrupt rows. The extra row determines whether another page exists. Each omission records structured server-side diagnostics without request credentials or private submission data. Integration tests must treat such records as failures even though one corrupt row does not take down the public feed.
 
 ### Public privacy contract
 
@@ -668,7 +668,7 @@ Publishing contributor attribution later requires an explicit contributor choice
 
 ### Feed implementation slices
 
-1. **Event persistence and reconciliation — implemented:** approval fields, validation, index, transactional writes, and the dry-run/report-first `scripts/reconcileCommunityPublication.js` workflow cover created, linked, and corrected approvals.
+1. **Event persistence — implemented:** approval fields, validation, index, and transactional writes cover created, linked, and corrected approvals.
 2. **Public read API — implemented:** cursor parsing, minimal serialization, populated catalog reads, corrupt-row progress, and route-level handling exist. The static `/approved` route precedes `/:submissionId`, with focused contract coverage.
 3. **Presentation — implemented:** `/community/approved` provides loading, empty, error, and pagination states and keeps feed objects as links to current catalog albums rather than saveable submission records.
 
@@ -785,7 +785,7 @@ Cover correction is intentionally offline. The submitted HTTPS URL is reviewed b
 
 ### Catalog revision token
 
-`AlbumCatalog` has an internal positive integer `catalogRevision`. New rows start at `1`; a reviewed one-time reconciliation must initialize existing rows before correction submissions are enabled. The token is not part of the public normalized album representation.
+`AlbumCatalog` has an internal positive integer `catalogRevision`. New rows start at `1`; rows that predate the token were initialized by a completed one-time reconciliation. The token is not part of the public normalized album representation.
 
 Every supported generation-2 catalog writer must condition on the revision it read and increment it exactly once for a successful mutation. This includes community corrections, imported-record refreshes, cover backfills, and any maintained manual-edit path. Create-only publication initializes the token but does not need a prior revision. Direct database writers remain restricted and must follow the same rule.
 
@@ -863,7 +863,7 @@ The first correction slice does not include:
 
 1. **Aggregate and contributor API — implemented:** `submissionType`, target/baseline/change schemas, strict normalization, serialization, correction creation, and type-aware revision exist.
 2. **Moderator review — implemented:** type filtering, populated target/baseline/proposed detail, `applyFields` normalization, applied-field audit storage, stale-diff presentation, and stable errors exist.
-3. **Catalog revision rollout — implemented:** the model token and guards are present in correction approval, import refresh, cover backfill, and the reviewed reconciliation command.
+3. **Catalog revision rollout — implemented:** the model token and guards are present in correction approval, import refresh, and cover backfill.
 4. **Transactional catalog patch — implemented:** full-document validation, guarded update, provenance replacement, idempotency, rollback structure, and create/link preservation are in the service, with focused and replica-set verification coverage.
 5. **Contributor and moderator UI — implemented:** local album entry, patch editor, stale-diff presentation, moderator field selection, and server-authoritative success/conflict states are present.
 6. **Feed integration — implemented:** corrected approvals use `catalog_corrected` and the existing feed serializer resolves the current catalog album without another activity collection or snapshot.
@@ -912,39 +912,19 @@ The presentation choices are now recorded because they affect UI and privacy, no
 1. The first feed surface is a standalone public page at `/community/approved`, linked from the main navigation. A homepage section can reuse the same feed contract later.
 2. Contributors are not attributed in the initial feed. Adding attribution requires an explicit contributor choice, a private-profile fallback, and tests proving that disabling attribution removes both the profile link and raw Clerk user ID.
 
-## Reconciliation, verification, and rollout workflow
+## Verification and rollout workflow
 
-The deferred fields are intentionally reconciled as an operator-reviewed migration rather than inferred at request time. This keeps the feed's ordering timestamp tied to the append-only `approved` event and gives catalog corrections a deterministic optimistic-concurrency baseline.
+Verify the focused contract and integration suites before enabling flags:
 
-1. Run a read-only plan against the selected database and retain the report:
+```sh
+npm test
+npm run test:integration
+npm run check:catalog-contract
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
 
-   ```sh
-   npm run db:reconcile-community-state -- --dry-run --report .migration/community-state/reconciliation-report.json
-   ```
-
-2. Review `catalogUpdates`, `submissionUpdates`, and `ambiguous`. The command initializes only missing `catalogRevision` values and derives missing approval metadata from exactly one valid `approved` event plus durable catalog provenance. It reports conflicting timestamps, unsupported publication types, missing albums, malformed revision values, and missing/duplicate approval events instead of guessing.
-
-3. After the report is explicitly approved for the named database, apply that exact dry-run artifact. The command requires both the report and an exact database-name confirmation, and runs all writes in one Mongo transaction:
-
-   ```sh
-   npm run db:reconcile-community-state -- --apply \
-     --confirm-target rescened \
-     --report .migration/community-state/reconciliation-report.json
-   ```
-
-   A concurrent change causes the transaction to fail; it does not silently rebase or partially initialize records. Keep the reviewed report with the deployment record. Database commit status is distinct from report or process finalization status.
-
-4. Verify the focused contract and integration suites before enabling flags:
-
-   ```sh
-   npm test
-   npm run test:integration
-   npm run check:catalog-contract
-   npm --prefix frontend run lint
-   npm --prefix frontend run build
-   ```
-
-   The integration suite requires a transaction-capable MongoDB replica set. A skipped or unavailable integration run is not evidence that correction approval is safe on standalone MongoDB.
+The integration suite requires a transaction-capable MongoDB replica set. A skipped or unavailable integration run is not evidence that correction approval is safe on standalone MongoDB.
 
 ### Design rationale
 

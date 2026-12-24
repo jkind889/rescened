@@ -6,6 +6,8 @@ import { isReverificationCancelledError } from "@clerk/react/errors";
 import { getApiErrorMessage } from "../utils/apiErrors";
 import Cover from "../Components/Cover";
 import DataExport from "../features/export/DataExport";
+import "./pageTheme.css";
+import "../features/profile/profile.css";
 
 const MAX_BIO_LENGTH = 280;
 const MAX_FAVORITES = 5;

@@ -16,7 +16,7 @@ ReScened is a place to keep track of the music you listen to, share reviews, org
 
 - Check the project skills under `.agents/skills/` before planning the relevant work, and read and apply the ones that fit. If they are absent from the runtime's skill catalog, open their `SKILL.md` files directly. Do not load every skill for every task or assume a skill was used merely because it exists.
 - Use [rescened-verify](.agents/skills/rescened-verify/SKILL.md) during implementation and before handing work to an independent reviewer. Use [rescened-moderation-change-review](.agents/skills/rescened-moderation-change-review/SKILL.md) for submission/moderation changes and [rescened-provider-integration](.agents/skills/rescened-provider-integration/SKILL.md) for provider adapter changes.
-- Use [rescened-commit-review](.agents/skills/rescened-commit-review/SKILL.md) for an explicitly requested commit or branch review. For operator tasks, choose [rescened-catalog-rollout](.agents/skills/rescened-catalog-rollout/SKILL.md), [rescened-cover-backfill](.agents/skills/rescened-cover-backfill/SKILL.md), or [rescened-migration-operator](.agents/skills/rescened-migration-operator/SKILL.md) according to the operation. Loading a skill does not authorize its write or apply steps.
+- Use [rescened-commit-review](.agents/skills/rescened-commit-review/SKILL.md) for an explicitly requested commit or branch review. For operator tasks, choose [rescened-catalog-rollout](.agents/skills/rescened-catalog-rollout/SKILL.md) or [rescened-cover-backfill](.agents/skills/rescened-cover-backfill/SKILL.md) according to the operation. Loading a skill does not authorize its write or apply steps.
 
 ## Check lifecycle behavior while implementing
 
@@ -88,8 +88,8 @@ ReScened is a place to keep track of the music you listen to, share reviews, org
 
 ## Data-changing operator work
 
-- Catalog imports, cover backfills, and legacy migrations are dry-run-first workflows. Inspect the selected environment and generated reports before any apply step.
-- A catalog import applies the exact reviewed, checksummed dataset; a legacy migration applies the exact sealed plan. Cover backfill applies only after review of its dry-run report, then intentionally re-resolves candidates under guarded writes. Every apply requires explicit user authorization for the named target. Never infer production-write permission from a request to inspect, plan, validate, or dry-run.
+- Catalog imports and cover backfills are dry-run-first workflows. Inspect the selected environment and generated reports before any apply step.
+- A catalog import applies the exact reviewed, checksummed dataset. Cover backfill applies only after review of its dry-run report, then intentionally re-resolves candidates under guarded writes. Every apply requires explicit user authorization for the named target. Never infer production-write permission from a request to inspect, plan, validate, or dry-run.
 - Retain checksums and reports. Distinguish a rolled-back transaction from a committed database change whose report finalization or later verification failed.
 - Keep database backups, restored legacy data, credentials, and `.env` contents out of the repository. Never extract a sensitive legacy archive into the working tree or rewrite shared Git history as an incidental cleanup.
 

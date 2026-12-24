@@ -7,7 +7,7 @@ const reviewSchema = new mongoose.Schema({
   // Public, immutable identity. Mongo's _id remains an internal relation key
   // for likes, notifications, profile pins, pagination, and transactions.
   // The conditional default deliberately does not manufacture an ID while
-  // hydrating a legacy document that still needs the explicit backfill.
+  // hydrating a stored document that lacks one, so the gap stays visible.
   reviewId: {
     type: String,
     required: true,

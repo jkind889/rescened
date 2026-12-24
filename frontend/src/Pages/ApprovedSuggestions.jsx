@@ -9,6 +9,7 @@ import {
 } from "../features/community/community";
 import Cover from "../Components/Cover";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import "../features/community/community.css";
 
 const PAGE_LIMIT = 20;
 const SEARCH_DELAY_MS = 300;

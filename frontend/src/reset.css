@@ -1,7 +1,8 @@
 /*
  * Base element reset. Replaces the parts of Bootstrap's Reboot the app relied
  * on so that removing Bootstrap does not shift existing layouts. Keep this
- * limited to element selectors; component styling belongs in App.css.
+ * limited to element selectors; component styling belongs in App.css (shared and home-page
+ * styles) or in the stylesheet of the route that uses it.
  */
 
 *,

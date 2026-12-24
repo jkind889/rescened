@@ -94,7 +94,7 @@ Relationship lists remain at `/profile/me/social`. Listen cards show the listeni
 
 Own/public profile activity (`GET /profile/me/activity`, `GET /profile/:userId/activity`), the profile sidebar, and the following feed include `type: "suggestion_approved"` events. Each item has `id: "suggestion:<submissionId>"`, public `submissionId`, `publicationType`, contributor `userId`/`actor`, `createdAt` from `approvedAt`, and the current catalog `album`. Supported publication types are `catalog_created`, `catalog_linked`, `catalog_corrected`, and `genres_updated`. The contributor receives credit, not the moderator. Cards link to the public album, never private suggestion or moderation detail.
 
-These are read-time events from the existing approved submission, so approval retries do not create duplicates, catalog edits do not bump their timestamp, and no activity backfill or extra write is needed. Only approved rows with an explicit approval date, recognized publication type, public IDs, and a current catalog album qualify. Pending and other non-approved states, proposal/revision content, supporting sources, moderation reasons and identities, and Mongo IDs are excluded. Private-profile rules apply even when followed; the owner can still see their own approvals. Reads remain available when contributor or moderation mutations are disabled. Existing historical submissions without approval metadata still require the separately reviewed reconciliation described in [the submission guide](docs/PHASE_2_SUBMISSIONS.md).
+These are read-time events from the existing approved submission, so approval retries do not create duplicates, catalog edits do not bump their timestamp, and no activity backfill or extra write is needed. Only approved rows with an explicit approval date, recognized publication type, public IDs, and a current catalog album qualify. Pending and other non-approved states, proposal/revision content, supporting sources, moderation reasons and identities, and Mongo IDs are excluded. Private-profile rules apply even when followed; the owner can still see their own approvals. Reads remain available when contributor or moderation mutations are disabled.
 
 ## Review history feeds
 
@@ -112,31 +112,13 @@ Popular history pagination requires MongoDB 5.0+ on a replica set or sharded dep
 
 `GET /albums/album/:albumId/social` returns `savedCount`, `reviewCount`, `averageRating`, `ratingDistribution`, `viewerRating`, `followedAverageRating`, `followedReviewers`, and `followedAlbumLikers`. `viewerRating` is the rating on the signed-in viewer's newest review of the album, or `null`. A viewer can review an album more than once, so after deleting a review the album page reloads this summary instead of guessing. `followedReviewers` holds one entry per followed person, from their newest review of the album, with their `rating` and public `reviewId`. `followedAverageRating` averages those latest ratings, rounded to one decimal, or is `null` when nobody the viewer follows has reviewed the album. Anonymous viewers get `null` personal fields and empty followed lists.
 
-## Review public-ID migration
+## Review public IDs
 
-Every review has an immutable public UUID-v4 `reviewId`; Mongo `_id` remains an internal relation and pagination key. Existing databases that predate this field must be backfilled before the matching API/frontend release serves review traffic. The sealed legacy transformer preserves canonical review UUIDs and assigns missing or invalid values while building its plan, so a database restored through that workflow does not need this separate backfill after execution.
-
-Start with a dry run. It reads `Review.collection` directly, with Mongoose index creation disabled, so missing IDs cannot be manufactured by schema defaults. The command writes a no-clobber JSON plan and an adjacent SHA-256 checksum under the ignored `.migration/review-ids/` directory unless `--report` selects a destination. The artifact contains collection identity, hashes, ID mappings, and blockers, but no review text.
-
-```sh
-npm run db:migrate:review-ids -- --dry-run
-npm run db:migrate:review-ids -- --dry-run --report .migration/review-ids/review-id-plan.json
-```
-
-Review the exact report and checksum, close review writers, and obtain authorization for the named database before applying it to a transaction-capable replica set or sharded deployment. Apply requires both the reviewed report and an exact database-name confirmation. It rechecks the collection identity and content baseline, updates only the report’s missing/null fields in batches of 500, then creates or verifies the `reviewId_1` unique index. It never overwrites the reviewed plan; progress is retained beside it as `*.apply-progress.json`. A retry treats an already matching assigned UUID as a successful no-op.
-
-```sh
-npm run db:migrate:review-ids -- --apply \
-  --report .migration/review-ids/review-id-plan.json \
-  --confirm-target rescened
-npm run db:migrate:review-ids -- --verify --report .migration/review-ids/review-id-plan.json
-```
-
-`--verify` is read-only and checks UUID coverage, uniqueness, and the unique index; its report is optional. Exit code `0` means complete, `2` means the dry run found blockers or verification found unresolved identity/index issues, and `1` means a fatal artifact, target, transaction, or database error. If an apply error says database changes were committed or that its commit outcome is unknown, retain the report and progress artifact and rerun only after inspecting the named error; do not treat that result as a rollback.
+Every review has an immutable public UUID-v4 `reviewId`, enforced by the unique `reviewId_1` index; Mongo `_id` remains an internal relation and pagination key. All environments have been migrated, and the one-time backfill command has been retired.
 
 ## Community submissions
 
-See [Phase 2 community album submissions](./docs/PHASE_2_SUBMISSIONS.md) for the contributor and moderator APIs, data model, configuration, validation, duplicate handling, approval publication, public feed, catalog corrections, and test contract. See the [moderator implementation guide](./docs/MODERATOR_IMPLEMENTATION_GUIDE.md) for a code-level walkthrough of the router, approval transactions, frontend workspace, errors, and tests. See [Phase 3 community-submission UI](./docs/PHASE_3_UI.md) for the authenticated contributor and moderator routes and workflows. The approved-feed and correction backends are present; historical reconciliation and their frontend presentation remain rollout work.
+See [Phase 2 community album submissions](./docs/PHASE_2_SUBMISSIONS.md) for the contributor and moderator APIs, data model, configuration, validation, duplicate handling, approval publication, public feed, catalog corrections, and test contract. See the [moderator implementation guide](./docs/MODERATOR_IMPLEMENTATION_GUIDE.md) for a code-level walkthrough of the router, approval transactions, frontend workspace, errors, and tests. See [Phase 3 community-submission UI](./docs/PHASE_3_UI.md) for the authenticated contributor and moderator routes and workflows. The approved feed and corrections are implemented in the API and the UI.
 
 ## Catalog bootstrap
 
@@ -145,5 +127,3 @@ The offline ListenBrainz catalog pipeline can generate a versioned MusicBrainz-h
 Missing catalog covers can be resolved from exact MusicBrainz identities through the Cover Art Archive. Run `npm run catalog:backfill-covers -- --dry-run` first and review `.migration/cover-backfill/report.json`, then use `npm run catalog:backfill-covers -- --apply` to conditionally fill records whose covers are still blank. Use `--report <path>` to choose another report destination. The command reads `MONGO_URI`; `MUSICBRAINZ_USER_AGENT` remains an optional identifying-user-agent override and no new environment variable is required.
 
 The command never overwrites an existing cover. Exit code `0` means every scanned row resolved cleanly, `2` means unresolved or conflicted rows remain in the report, and `1` means a fatal database or report failure. Artwork is hotlinked at its canonical CAA `front-500` URL; the command does not download, proxy, or rehost copyrighted files.
-
-The legacy generation-1 database workflow uses two operator commands after the isolated source and candidate databases exist: `npm run db:migrate:legacy:plan -- --run-dir <path>` creates and validates a sealed plan, and `npm run db:migrate:legacy:execute -- --run-dir <path> --plan-sha256 <sha> --confirm-target <database>` applies and verifies it. See [legacy database migration](./docs/LEGACY_DATA_MIGRATION_WORKFLOW.md) for restore preparation, overrides, artifacts, and recovery modes.

@@ -107,17 +107,17 @@ function AuthModal({ kind, props }) {
 
 function fixtureEntry(frontend) {
   const fromApp = (file) => JSON.stringify(path.join(frontend, 'src', file));
-  const styles = ['reset.css', 'index.css', 'App.css'].map((file) => `import ${fromApp(file)};`).join('\n');
+  const styles = ['reset.css', 'index.css', 'App.css', 'features/search/search.css'].map((file) => `import ${fromApp(file)};`).join('\n');
   return `
 import React, { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AuthModals } from './auth.jsx';
+${styles}
 import ExternalAlbumCard from ${fromApp('Components/ExternalAlbumCard.jsx')};
 import ProtectedRoute from ${fromApp('Components/ProtectedRoute.jsx')};
 import Navbar from ${fromApp('Components/Navbar.jsx')};
 import SuggestionEditor from ${fromApp('Pages/SuggestionEditor.jsx')};
-${styles}
 
 const albums = [
   { externalId: '${A}', title: 'Release group A', artistDisplayName: 'Fixture Artist', releaseType: 'album' },

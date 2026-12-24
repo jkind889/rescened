@@ -14,8 +14,6 @@ dist/
 !.agents/skills/rescened-commit-review/SKILL.md
 !.agents/skills/rescened-cover-backfill/
 !.agents/skills/rescened-cover-backfill/SKILL.md
-!.agents/skills/rescened-migration-operator/
-!.agents/skills/rescened-migration-operator/SKILL.md
 !.agents/skills/rescened-moderation-change-review/
 !.agents/skills/rescened-moderation-change-review/SKILL.md
 !.agents/skills/rescened-provider-integration/

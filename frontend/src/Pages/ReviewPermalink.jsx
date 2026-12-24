@@ -13,6 +13,8 @@ import { updateReview } from "../features/reviews/reviews";
 import { getApiErrorMessage } from "../utils/apiErrors";
 import { reviewPageMeta } from "../utils/pageMeta";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import "./pageTheme.css";
+import "../features/reviews/reviews.css";
 
 function formatDate(value) {
   const date = new Date(value);

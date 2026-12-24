@@ -6,6 +6,8 @@ import { communityErrorFrom, requestCommunityJson } from "../features/community/
 import { artistSuggestionStatusLabel, proposalName } from "../features/artists/artistSuggestionPayload.js";
 import ArtistSuggestionForm from "../Components/Community/ArtistSuggestionForm.jsx";
 import ArtistSuggestionDetail from "../Components/Community/ArtistSuggestionDetail.jsx";
+import "../features/community/community.css";
+import "../features/community/suggestions.css";
 
 const BASE = `${API_BASE_URL}/artist-suggestions`;
 

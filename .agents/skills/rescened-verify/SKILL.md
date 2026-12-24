@@ -40,7 +40,7 @@ Use targeted checks while iterating, then broaden when a shared boundary changed
 | Changed surface | Minimum credible verification |
 | --- | --- |
 | Backend route, model, utility, or script | Relevant `node --test tests/<file>.test.js` while iterating; `npm test` before handoff, as required by AGENTS.md |
-| Transactions, persistence, moderation, catalog import, cover backfill, or legacy migration | Relevant unit tests plus `npm run test:integration` |
+| Transactions, persistence, moderation, catalog import, or cover backfill | Relevant unit tests plus `npm run test:integration` |
 | Catalog schema, identity, importer, provider mapping, or catalog-facing API/UI | Relevant tests plus `npm run check:catalog-contract` |
 | Frontend component, page, styles, routing, or API consumption | `npm --prefix frontend run lint` and `npm --prefix frontend run build` |
 | Runtime configuration, dependency, release, or broad cross-stack change | Run the full gate below |

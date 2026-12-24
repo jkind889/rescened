@@ -37,6 +37,7 @@ import { createRoot } from 'react-dom/client';
 import ${JSON.stringify(path.join(frontend, 'src/reset.css'))};
 import ${JSON.stringify(path.join(frontend, 'src/index.css'))};
 import ${JSON.stringify(path.join(frontend, 'src/App.css'))};
+import ${JSON.stringify(path.join(frontend, 'src/features/community/community.css'))}; import ${JSON.stringify(path.join(frontend, 'src/features/community/suggestions.css'))};
 import BaselineReviewPanel from ${JSON.stringify(path.join(frontend, 'src/Components/Community/BaselineReviewPanel.jsx'))};
 
 function Fixture() {

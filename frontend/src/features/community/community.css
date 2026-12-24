@@ -1,0 +1,261 @@
+/* Community page frame details and form fields shared by the community,
+   moderation, genre, and Last.fm callback routes. */
+
+.community-page-description {
+  max-width: 68ch;
+  margin: 1rem 0 0;
+  color: var(--app-muted);
+  font-size: 0.78rem;
+  line-height: 1.7;
+}
+
+.community-success,
+.community-message-success {
+  border-color: #28523a;
+  background: #09150e;
+  color: var(--app-success);
+}
+
+.community-error-retry {
+  margin-top: 0.8rem;
+}
+
+.community-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  color: var(--app-muted);
+}
+
+.community-loading-index,
+.community-loading-mark {
+  color: var(--app-accent);
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.community-loading-mark {
+  display: grid;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--app-accent);
+}
+
+.suggestion-list-count,
+.community-list-end {
+  color: var(--app-muted);
+  font-size: 0.65rem;
+}
+
+.suggestion-status,
+.community-status {
+  display: inline-flex;
+  width: fit-content;
+  padding-left: 0.5rem;
+  border-left: 2px solid var(--app-muted);
+  color: var(--app-soft);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.suggestion-status-pending,
+.community-status-pending {
+  border-color: var(--app-accent);
+  color: #c7a8e2;
+}
+
+.suggestion-status-needs_changes,
+.community-status-needs_changes {
+  border-color: #d7a85c;
+  color: #e6bd78;
+}
+
+.suggestion-status-approved,
+.community-status-approved {
+  border-color: #3f8b60;
+  color: var(--app-success);
+}
+
+.suggestion-status-rejected,
+.community-status-rejected,
+.suggestion-status-duplicate,
+.community-status-duplicate {
+  border-color: #a84444;
+  color: #f5a0a0;
+}
+
+.suggestion-status-withdrawn,
+.community-status-withdrawn {
+  border-color: var(--app-muted);
+  color: var(--app-muted);
+}
+
+.community-load-more {
+  width: 100%;
+  margin-top: 1rem;
+}
+
+.community-list-end {
+  margin: 1rem 0 0;
+  text-align: center;
+}
+
+.suggestion-form-label,
+.community-field > label,
+.community-field > label span,
+.moderation-status-filter legend,
+.moderation-candidate-choices legend {
+  color: var(--app-soft);
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.suggestion-form-input,
+.suggestion-form-select,
+.community-field input,
+.community-field select,
+.community-field textarea {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--app-line);
+  border-radius: 0;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font-size: 0.68rem;
+  padding: 0.6rem 0.7rem;
+}
+
+.community-field textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.suggestion-form-input:focus,
+.suggestion-form-select:focus,
+.community-field input:focus,
+.community-field select:focus,
+.community-field textarea:focus {
+  border-color: var(--app-accent);
+  box-shadow: inset 0 0 0 1px var(--app-accent);
+  outline: none;
+}
+
+.suggestion-form-input::placeholder,
+.community-field input::placeholder,
+.community-field textarea::placeholder {
+  color: #55555a;
+}
+
+.approved-feed-list {
+  display: grid;
+  gap: 1px;
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--app-line);
+  border-bottom: 1px solid var(--app-line);
+  background: var(--app-line);
+}
+
+.approved-feed-card {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1rem;
+  background: var(--app-bg);
+}
+
+.approved-feed-cover {
+  display: grid;
+  min-height: 132px;
+  place-items: center;
+  background: var(--app-surface);
+  color: var(--app-muted);
+  font-size: 0.62rem;
+  text-decoration: none;
+}
+
+.approved-feed-cover img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.approved-feed-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.approved-feed-copy h2,
+.approved-feed-copy p,
+.approved-feed-copy time {
+  margin: 0;
+}
+
+.approved-feed-copy h2 {
+  font-size: 1.15rem;
+  font-weight: 500;
+}
+
+.approved-feed-copy h2 a {
+  color: var(--app-text);
+  text-decoration: none;
+}
+
+.approved-feed-artist {
+  color: var(--app-soft);
+  font-size: 0.7rem;
+}
+
+.approved-feed-meta,
+.approved-feed-copy time {
+  color: var(--app-muted);
+  font-size: 0.6rem;
+}
+
+@media (max-width: 640px) {
+  .approved-feed-card {
+    grid-template-columns: 88px minmax(0, 1fr);
+  }
+
+  .approved-feed-cover {
+    min-height: 88px;
+  }
+}
+
+.community-field {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.community-field small {
+  color: var(--app-muted);
+  font-size: 0.58rem;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .community-page-description {
+    font-size: 0.7rem;
+  }
+}
+
+.lastfm-callback-page {
+  max-width: 780px;
+  margin: 2rem auto;
+}
+
+.approved-feed-search {
+  max-width: 28rem;
+  margin-bottom: 1rem;
+}

@@ -1,4 +1,6 @@
 import PopularAlbumsList from "../Components/PopularAlbums";
+import "./pageTheme.css";
+import "./PopularAlbums.css";
 
 export function PopularAlbums() {
   return (

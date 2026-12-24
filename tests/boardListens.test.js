@@ -145,6 +145,6 @@ test("already-added rows have a muted state and a labelled disabled native butto
   assert.match(source, /className=\{alreadyAdded \? "is-in-board" : undefined\}/);
   assert.match(source, /disabled=\{busy \|\| loading \|\| alreadyAdded\}/);
   assert.match(source, /alreadyAdded \? "Already in board"/);
-  const css = fs.readFileSync(path.join(__dirname, "../frontend/src/App.css"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "../frontend/src/features/boards/boardPages.css"), "utf8");
   assert.match(css, /\.board-listens-list li\.is-in-board \{[^}]*color: var\(--app-muted\);[^}]*opacity: 0\.65;/);
 });

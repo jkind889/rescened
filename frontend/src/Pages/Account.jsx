@@ -28,6 +28,10 @@ import { MAX_REVIEW_SEARCH_LENGTH, normalizeReviewSearch } from "../features/rev
 import { suggestionActivityLabels } from "../utils/activityLabels";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import "./pageTheme.css";
+import "./Account.css";
+import "../features/profile/profile.css";
+import "../features/reviews/reviews.css";
 
 const tabs = [
   { id: "overview", label: "Overview" },

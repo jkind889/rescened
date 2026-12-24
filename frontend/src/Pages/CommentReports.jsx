@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "@clerk/react";
 import { API_BASE_URL } from "../config/api.js";
 import { communityErrorFrom, formatCommunityDate, requestCommunityJson } from "../features/community/community.js";
+import "../features/community/community.css";
 import "../features/comments/comments.css";
 
 const BASE_PATH = "/moderation/comment-reports";

@@ -23,6 +23,8 @@ import {
   MAX_MAPPING_QUEUE_SEARCH_LENGTH,
   normalizeMappingQueueSearch,
 } from "../features/lastfm/mappingQueueSearch.js";
+import "../features/community/community.css";
+import "../features/lastfm/mappings.css";
 
 const STATUS_OPTIONS = [
   { value: "pending", label: "Pending" },

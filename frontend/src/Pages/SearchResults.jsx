@@ -10,6 +10,8 @@ import { linksUnavailable } from "../features/artists/artistLinkStore";
 import { artistLinkStore } from "../features/artists/useArtistLinks";
 import ArtistCredits from "../features/artists/ArtistCredits";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
+import "./pageTheme.css";
+import "../features/search/search.css";
 import "../features/artists/ArtistPage.css";
 
 const EXTERNAL_SEARCH_LIMIT = 12;

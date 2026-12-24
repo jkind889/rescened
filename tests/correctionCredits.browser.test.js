@@ -39,6 +39,7 @@ test('correction form keeps structured artist credits', {
     await fs.writeFile(path.join(directory, 'entry.jsx'), `
 import React from 'react'; import { createRoot } from 'react-dom/client';
 import ${JSON.stringify(path.join(frontend, 'src/reset.css'))}; import ${JSON.stringify(path.join(frontend, 'src/index.css'))}; import ${JSON.stringify(path.join(frontend, 'src/App.css'))};
+import ${JSON.stringify(path.join(frontend, 'src/features/community/community.css'))}; import ${JSON.stringify(path.join(frontend, 'src/features/community/suggestions.css'))};
 import CorrectionForm from ${JSON.stringify(path.join(frontend, 'src/Components/Community/CorrectionForm.jsx'))};
 const root = createRoot(document.getElementById('root'));
 window.__submits = [];
