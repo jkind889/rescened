@@ -4,7 +4,9 @@ const mongoose = require("mongoose");
 
 const AlbumCatalog = require("../models/AlbumCatalog");
 const AlbumSubmission = require("../models/AlbumSubmission");
+const Board = require("../models/Board");
 const BoardItem = require("../models/BoardItem");
+const BoardListen = require("../models/BoardListen");
 const Follow = require("../models/Follow");
 const Like = require("../models/Like");
 const Notification = require("../models/Notification");
@@ -306,6 +308,9 @@ test("profile pins resolve public review IDs before storing the internal relatio
     return profile;
   });
   t.mock.method(UserProfile, "findOne", () => populatedQuery(profile));
+  t.mock.method(Board, "countDocuments", async () => 0);
+  t.mock.method(BoardItem, "distinct", async () => []);
+  t.mock.method(BoardListen, "aggregate", async () => []);
   t.mock.method(Follow, "countDocuments", async () => 0);
   t.mock.method(Review, "aggregate", async () => []);
   const router = loadRoute(t, profileRoutePath);

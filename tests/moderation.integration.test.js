@@ -475,6 +475,18 @@ async function legacyRevisionCorrectionTest() {
   assert.equal(updatedTarget.catalogRevision, 2);
 }
 
+async function duplicateSignalIndexTest() {
+  const indexes = await AlbumCatalog.collection.indexes();
+  const compound = indexes.find((idx) => idx.key?.releaseType === 1 && idx.key?.releaseYear === 1);
+  assert.ok(compound, "AlbumCatalog collection must have { releaseType: 1, releaseYear: 1 } index");
+  assert.equal(Boolean(compound.unique), false);
+
+  const plan = await AlbumCatalog.find({ releaseType: "album", releaseYear: 2024 }).explain("queryPlanner");
+  const serializedPlan = JSON.stringify(plan.queryPlanner?.winningPlan || {});
+  assert.ok(serializedPlan.includes("IXSCAN"), `expected IXSCAN on releaseType_1_releaseYear_1, got ${serializedPlan}`);
+  assert.ok(serializedPlan.includes(compound.name), `expected winning plan to use ${compound.name}, got ${serializedPlan}`);
+}
+
 if (integrationEnabled) {
   test.before(setup);
   test.after(teardown);
@@ -490,6 +502,7 @@ if (integrationEnabled) {
   test("bulk approval commits eligible items and leaves failures untouched", bulkPartialFailureTest);
   test("bulk approval rechecks duplicates inside each item's transaction", bulkSameFingerprintTest);
   test("bulk and single approval of one suggestion publish one album and one notification", bulkConcurrentWithSingleTest);
+  test("duplicate-signal catalog lookup uses the { releaseType: 1, releaseYear: 1 } compound index", duplicateSignalIndexTest);
 } else {
   test("ambiguous correction success and burst retries preserve records, revision, and audits", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
   test("transactional approval publishes a usable catalog album and keeps pending data private", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
@@ -502,4 +515,5 @@ if (integrationEnabled) {
   test("bulk approval commits eligible items and leaves failures untouched", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
   test("bulk approval rechecks duplicates inside each item's transaction", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
   test("bulk and single approval of one suggestion publish one album and one notification", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
+  test("duplicate-signal catalog lookup uses the { releaseType: 1, releaseYear: 1 } compound index", { skip: "Set RUN_MONGO_INTEGRATION=true in an environment that permits local Mongo processes" }, () => {});
 }

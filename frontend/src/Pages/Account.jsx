@@ -25,6 +25,8 @@ import { suggestionActivityLabels } from "../utils/activityLabels";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
 import ArtistCredits from "../features/artists/ArtistCredits";
 import LazyChunkBoundary from "../Components/LazyChunkBoundary";
+import useProfileTabData from "../features/profile/useProfileTabData";
+import { buildProfileScopeKey, resolveDisplayedCount } from "../features/profile/profileTabLoader";
 
 const LastfmConnectionPanel = lazy(() => import("../Components/LastfmConnectionPanel.jsx"));
 const DiaryCalendar = lazy(() => import("../features/diary/DiaryCalendar"));
@@ -46,6 +48,41 @@ const tabs = [
 ];
 
 const REVIEW_PREVIEW_LIMIT = 2;
+
+const EMPTY_PROFILE = Object.freeze({
+  userId: "",
+  username: "",
+  imageUrl: "",
+  bio: "",
+  spotifyProfileUrl: "",
+  isPrivate: false,
+  favoriteAlbums: [],
+  listeningNextAlbum: null,
+  upNext: [],
+  queueCount: 0,
+  savedCount: 0,
+  boardCount: 0,
+  pinnedReview: null,
+  pinnedBoard: null,
+  followerCount: 0,
+  followingCount: 0,
+  reviewCount: 0,
+  averageRating: null,
+  isFollowing: false,
+  isCurrentUser: false,
+});
+
+function TabErrorState({ title, error, onRetry }) {
+  return (
+    <div className="async-state async-state-message" role="alert">
+      <h3>{title}</h3>
+      <p>{error}</p>
+      <button className="profile-secondary-button" type="button" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
 
 function formatDate(value) {
   if (!value) {
@@ -108,7 +145,6 @@ export function Account() {
   const requestedTab = location.state?.activeTab;
   const [activeTab, setActiveTab] = useState(requestedTab || "overview");
   const [savedViewMode, setSavedViewMode] = useState("grid");
-  const [savedAlbums, setSavedAlbums] = useState([]);
   const [recentReviewPreviews, setRecentReviewPreviews] = useState([]);
   const [recentPreviewHasMore, setRecentPreviewHasMore] = useState(false);
   const [popularReviewPreviews, setPopularReviewPreviews] = useState([]);
@@ -117,31 +153,11 @@ export function Account() {
   const reviewSearchInput = useRef(null);
   const [deletingReviewId, setDeletingReviewId] = useState("");
   const [deleteErrors, setDeleteErrors] = useState({});
-  const [activityItems, setActivityItems] = useState([]);
-  const [networkItems, setNetworkItems] = useState([]);
-  const [boards, setBoards] = useState([]);
   const [newBoardTitle, setNewBoardTitle] = useState("");
   const [isCreatingBoard, setIsCreatingBoard] = useState(false);
-  const [profile, setProfile] = useState({
-    userId: "",
-    username: "",
-    imageUrl: "",
-    bio: "",
-    spotifyProfileUrl: "",
-    isPrivate: false,
-    favoriteAlbums: [],
-    listeningNextAlbum: null,
-    upNext: [],
-    queueCount: 0,
-    pinnedReview: null,
-    pinnedBoard: null,
-    followerCount: 0,
-    followingCount: 0,
-    reviewCount: 0,
-    averageRating: null,
-    isFollowing: false,
-    isCurrentUser: false,
-  });
+  const [boardActionError, setBoardActionError] = useState("");
+  const [profile, setProfile] = useState(EMPTY_PROFILE);
+  const [loadedScopeKey, setLoadedScopeKey] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isFollowSaving, setIsFollowSaving] = useState(false);
   const [likeMessage, setLikeMessage] = useState("");
@@ -150,13 +166,68 @@ export function Account() {
   const publicProfileUsername = publicProfileState.username || "";
   const publicProfileImageUrl = publicProfileState.imageUrl || "";
   const canManageProfile = !isPublicProfile;
-  const isPrivateProfile = isPublicProfile && profile.isPrivate && !profile.isCurrentUser;
+  const profileScopeKey = buildProfileScopeKey({
+    isPublicProfile,
+    publicUserId,
+    isSignedIn,
+    viewerId: user?.id || "",
+  });
+  const profileScopeRef = useRef(profileScopeKey);
+  useEffect(() => {
+    profileScopeRef.current = profileScopeKey;
+  }, [profileScopeKey]);
+  const isProfileLoaded = loadedScopeKey === profileScopeKey && !isLoading;
+  const isProfileReady = isProfileLoaded && !error;
+  const isPrivateProfile = isPublicProfile && isProfileLoaded && profile.isPrivate && !profile.isCurrentUser;
   const availableTabs = useMemo(
     () => tabs.filter((tab) => tab.id !== "settings"
       && (tab.id !== "lastfm" || canManageProfile)
       && (!isPrivateProfile || ["overview", "reviews"].includes(tab.id))),
     [canManageProfile, isPrivateProfile],
   );
+  const profilePath = isPublicProfile ? `/profile/${encodeURIComponent(publicUserId)}` : "/profile/me";
+  const canLoadProfileSections = isLoaded && isProfileReady && !isPrivateProfile && (isPublicProfile || isSignedIn);
+
+  const activityTab = useProfileTabData({
+    scopeKey: profileScopeKey,
+    path: `${profilePath}/activity`,
+    // Sidebar Activity Log renders alongside Overview and every tab on non-private profiles.
+    // On own profile it starts in parallel with /profile/me; on public profiles it waits
+    // until privacy is known so private accounts never receive a 403 fan-out.
+    enabled: (!isPublicProfile && isLoaded && isSignedIn) || canLoadProfileSections,
+    getToken,
+    isSignedIn,
+    errorMessage: "Could not load activity right now.",
+  });
+  const savedTab = useProfileTabData({
+    scopeKey: profileScopeKey,
+    path: `${profilePath}/saved`,
+    enabled: canLoadProfileSections && activeTab === "saved",
+    getToken,
+    isSignedIn,
+    errorMessage: "Could not load saved albums right now.",
+  });
+  const boardsTab = useProfileTabData({
+    scopeKey: profileScopeKey,
+    path: isPublicProfile ? `${profilePath}/boards` : "/boards",
+    enabled: canLoadProfileSections && activeTab === "boards",
+    getToken,
+    isSignedIn,
+    errorMessage: "Could not load boards right now.",
+  });
+  const networkTab = useProfileTabData({
+    scopeKey: profileScopeKey,
+    path: "/profile/me/network",
+    enabled: canLoadProfileSections && !isPublicProfile && activeTab === "network",
+    getToken,
+    isSignedIn,
+    errorMessage: "Could not load network activity right now.",
+  });
+
+  const savedAlbums = savedTab.data;
+  const activityItems = activityTab.data;
+  const boards = boardsTab.data;
+  const networkItems = networkTab.data;
 
   useEffect(() => {
     let isCurrent = true;
@@ -167,72 +238,58 @@ export function Account() {
       if (!isLoaded) return;
 
       if (!isPublicProfile && !isSignedIn) {
-        setSavedAlbums([]);
-        setActivityItems([]);
-        setNetworkItems([]);
-        setBoards([]);
-        setProfile({
-          userId: "",
-          username: "",
-          imageUrl: "",
-          bio: "",
-          spotifyProfileUrl: "",
-          isPrivate: false,
-          favoriteAlbums: [],
-          listeningNextAlbum: null,
-          upNext: [],
-          queueCount: 0,
-          pinnedReview: null,
-          pinnedBoard: null,
-          followerCount: 0,
-          followingCount: 0,
-          reviewCount: 0,
-          averageRating: null,
-          isFollowing: false,
-          isCurrentUser: false,
-        });
+        setLoadedScopeKey("");
+        setRecentReviewPreviews([]);
+        setRecentPreviewHasMore(false);
+        setPopularReviewPreviews([]);
+        setBoardActionError("");
+        setLikeMessage("");
+        setProfile(EMPTY_PROFILE);
         setIsLoading(false);
         return;
       }
 
       try {
         setIsLoading(true);
+        setLoadedScopeKey("");
         setError("");
+        setBoardActionError("");
+        setLikeMessage("");
+        setRecentReviewPreviews([]);
+        setRecentPreviewHasMore(false);
+        setPopularReviewPreviews([]);
+        setProfile({
+          ...EMPTY_PROFILE,
+          userId: publicUserId || "",
+          username: publicProfileUsername,
+          imageUrl: publicProfileImageUrl,
+        });
 
         const token = isSignedIn ? await getToken() : null;
+        if (!isCurrent) return;
         const headers = token ? { Authorization: `Bearer ${token}` } : {};
         const getJson = async (path) => {
           const response = await fetch(`${API_BASE_URL}${path}`, { headers, signal: controller.signal });
           if (!response.ok) throw new Error(`Failed to load ${path}`);
           return response.json();
         };
-        // Only the profile itself is required. Any other section that fails to
-        // load falls back to empty instead of blanking the whole profile.
+        // Only the profile itself is required. Overview review previews fall
+        // back to empty instead of blanking the whole profile.
         const valueOf = (result, fallback) => {
           if (result.status === "fulfilled") return result.value;
           if (!controller.signal.aborted) console.error(result.reason);
           return fallback;
         };
         const emptyReviews = { reviews: [], nextCursor: null };
-        const profilePath = isPublicProfile ? `/profile/${encodeURIComponent(publicUserId)}` : "/profile/me";
         const reviewsPath = isPublicProfile ? `/reviews/review/user/${encodeURIComponent(publicUserId)}` : "/reviews/review/user/";
         const [
           profileResult,
           reviewsResult,
           popularReviewsResult,
-          savedResult,
-          activityResult,
-          boardsResult,
-          networkResult,
         ] = await Promise.allSettled([
           getJson(profilePath),
-          getJson(`${reviewsPath}?sort=recent`),
+          getJson(`${reviewsPath}?sort=recent&limit=${REVIEW_PREVIEW_LIMIT}`),
           getJson(`${reviewsPath}?sort=popular&limit=${REVIEW_PREVIEW_LIMIT}`),
-          // A private profile answers these with 403; they are ignored below.
-          getJson(`${profilePath}/saved`),
-          getJson(`${profilePath}/activity`),
-          getJson(isPublicProfile ? `${profilePath}/boards` : "/boards"),
-          isPublicProfile ? Promise.resolve([]) : getJson("/profile/me/network"),
         ]);
 
         if (profileResult.status === "rejected") {
@@ -240,25 +297,16 @@ export function Account() {
         }
 
         const profileData = profileResult.value;
-        const isHiddenProfile = isPublicProfile && profileData.isPrivate && !profileData.isCurrentUser;
         const reviewsData = valueOf(reviewsResult, emptyReviews) || emptyReviews;
         const popularReviewsData = valueOf(popularReviewsResult, emptyReviews) || emptyReviews;
-        const savedData = isHiddenProfile ? [] : valueOf(savedResult, []);
-        const activityData = isHiddenProfile ? [] : valueOf(activityResult, []);
-        const boardsData = isHiddenProfile ? [] : valueOf(boardsResult, []);
-        const networkData = valueOf(networkResult, []);
 
         if (!isCurrent) {
           return;
         }
 
-        setSavedAlbums(Array.isArray(savedData) ? savedData : []);
         setRecentReviewPreviews((Array.isArray(reviewsData.reviews) ? reviewsData.reviews : []).slice(0, REVIEW_PREVIEW_LIMIT));
         setRecentPreviewHasMore(Boolean(reviewsData.nextCursor));
         setPopularReviewPreviews(Array.isArray(popularReviewsData.reviews) ? popularReviewsData.reviews : []);
-        setActivityItems(Array.isArray(activityData) ? activityData : []);
-        setNetworkItems(Array.isArray(networkData) ? networkData : []);
-        setBoards(Array.isArray(boardsData) ? boardsData : []);
         setProfile({
           userId: profileData.userId || publicUserId || "",
           username: typeof profileData.username === "string" ? profileData.username : "",
@@ -270,6 +318,8 @@ export function Account() {
           listeningNextAlbum: profileData.listeningNextAlbum || null,
           upNext: Array.isArray(profileData.upNext) ? profileData.upNext : [],
           queueCount: Number(profileData.queueCount) || 0,
+          savedCount: typeof profileData.savedCount === "number" && Number.isFinite(profileData.savedCount) ? profileData.savedCount : null,
+          boardCount: typeof profileData.boardCount === "number" && Number.isFinite(profileData.boardCount) ? profileData.boardCount : null,
           pinnedReview: profileData.pinnedReview || null,
           pinnedBoard: profileData.pinnedBoard || null,
           followerCount: Number(profileData.followerCount) || 0,
@@ -279,33 +329,22 @@ export function Account() {
           isFollowing: Boolean(profileData.isFollowing),
           isCurrentUser: Boolean(profileData.isCurrentUser),
         });
+        setLoadedScopeKey(profileScopeKey);
       } catch (profileError) {
-        console.error(profileError);
+        if (!controller.signal.aborted) {
+          console.error(profileError);
+        }
 
         if (isCurrent) {
-          setSavedAlbums([]);
-          setActivityItems([]);
-          setNetworkItems([]);
-          setBoards([]);
+          setLoadedScopeKey("");
+          setRecentReviewPreviews([]);
+          setRecentPreviewHasMore(false);
+          setPopularReviewPreviews([]);
           setProfile({
+            ...EMPTY_PROFILE,
             userId: publicUserId || "",
             username: publicProfileUsername,
             imageUrl: publicProfileImageUrl,
-            bio: "",
-            spotifyProfileUrl: "",
-            isPrivate: false,
-            favoriteAlbums: [],
-            listeningNextAlbum: null,
-            upNext: [],
-            queueCount: 0,
-            pinnedReview: null,
-            pinnedBoard: null,
-            followerCount: 0,
-            followingCount: 0,
-            reviewCount: 0,
-            averageRating: null,
-            isFollowing: false,
-            isCurrentUser: false,
           });
           setError(isPublicProfile
             ? "Could not load this profile right now."
@@ -324,7 +363,7 @@ export function Account() {
       isCurrent = false;
       controller.abort();
     };
-  }, [getToken, isLoaded, isPublicProfile, isSignedIn, publicProfileImageUrl, publicProfileUsername, publicUserId]);
+  }, [getToken, isLoaded, isPublicProfile, isSignedIn, profilePath, profileScopeKey, publicProfileImageUrl, publicProfileUsername, publicUserId]);
 
   useEffect(() => {
     if (!availableTabs.some((tab) => tab.id === activeTab)) {
@@ -369,7 +408,7 @@ export function Account() {
     error: reviewError, loadMore: loadMoreReviews, retry: retryReviews,
   } = useProfileReviews({
     endpoint: reviewListEndpoint, viewerId: user?.id || "", getToken, isSignedIn,
-    enabled: activeTab === "reviews" && isLoaded && !isLoading && !error && (isPublicProfile || isSignedIn),
+    enabled: activeTab === "reviews" && isLoaded && isProfileReady && (isPublicProfile || isSignedIn),
     sort: reviewSort, query: reviewSearch,
   });
 
@@ -407,21 +446,22 @@ export function Account() {
     }
   }
 
-  function updateReviewLikeState(reviewId, nextState) {
+  function updateReviewLikeState(reviewId, nextState, expectedScope = profileScopeRef.current) {
+    if (profileScopeRef.current !== expectedScope) return;
     const update = (currentReviews) => currentReviews.map((review) => review.reviewId === reviewId ? { ...review, ...nextState } : review);
     setReviews(update);
     setRecentReviewPreviews(update);
     setPopularReviewPreviews(update);
-    setActivityItems((currentItems) => (
+    activityTab.setData((currentItems) => (
       currentItems.map((activity) => (
         activity.type === "review" && activity.reviewId === reviewId ? { ...activity, ...nextState } : activity
       ))
-    ));
-    setNetworkItems((currentItems) => (
+    ), expectedScope);
+    networkTab.setData((currentItems) => (
       currentItems.map((activity) => (
         activity.type === "review" && activity.reviewId === reviewId ? { ...activity, ...nextState } : activity
       ))
-    ));
+    ), expectedScope);
   }
 
   async function toggleReviewLike(review) {
@@ -436,6 +476,7 @@ export function Account() {
       return;
     }
 
+    const scopeAtStart = profileScopeRef.current;
     const nextLiked = !review.likedByViewer;
     const previousLikeCount = Number(review.likeCount) || 0;
     const nextLikeCount = Math.max(0, previousLikeCount + (nextLiked ? 1 : -1));
@@ -444,7 +485,7 @@ export function Account() {
     updateReviewLikeState(reviewId, {
       likedByViewer: nextLiked,
       likeCount: nextLikeCount,
-    });
+    }, scopeAtStart);
 
     try {
       const token = await getToken();
@@ -465,14 +506,16 @@ export function Account() {
       updateReviewLikeState(reviewId, {
         likedByViewer: Boolean(data.likedByViewer),
         likeCount: Number(data.likeCount) || 0,
-      });
+      }, scopeAtStart);
     } catch (likeError) {
       console.error(likeError);
       updateReviewLikeState(reviewId, {
         likedByViewer: Boolean(review.likedByViewer),
         likeCount: previousLikeCount,
-      });
-      setLikeMessage(likeError.message || "Could not update that like.");
+      }, scopeAtStart);
+      if (profileScopeRef.current === scopeAtStart) {
+        setLikeMessage(likeError.message || "Could not update that like.");
+      }
     }
   }
 
@@ -481,13 +524,15 @@ export function Account() {
 
     const title = newBoardTitle.trim();
 
-    if (!title || isCreatingBoard || isPublicProfile) {
+    if (!title || isCreatingBoard || isPublicProfile || boardsTab.status !== "ready") {
       return;
     }
 
+    const scopeAtStart = profileScopeRef.current;
+
     try {
       setIsCreatingBoard(true);
-      setError("");
+      setBoardActionError("");
 
       const token = await getToken();
       const response = await fetch(`${API_BASE_URL}/boards`, {
@@ -500,15 +545,22 @@ export function Account() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to create board");
+        throw new Error(await getApiErrorMessage(response, "Failed to create board"));
       }
 
       const board = await response.json();
-      setBoards((currentBoards) => [board, ...currentBoards]);
+      if (profileScopeRef.current !== scopeAtStart) return;
+      boardsTab.setData((currentBoards) => [board, ...currentBoards], scopeAtStart);
+      setProfile((currentProfile) => ({
+        ...currentProfile,
+        boardCount: Math.max(0, Number(currentProfile.boardCount) || 0) + 1,
+      }));
       setNewBoardTitle("");
     } catch (boardError) {
       console.error(boardError);
-      setError("Could not create that board.");
+      if (profileScopeRef.current === scopeAtStart) {
+        setBoardActionError(boardError.message || "Could not create that board.");
+      }
     } finally {
       setIsCreatingBoard(false);
     }
@@ -518,6 +570,8 @@ export function Account() {
     if (!profile.userId || isFollowSaving) {
       return;
     }
+
+    const scopeAtStart = profileScopeRef.current;
 
     try {
       setIsFollowSaving(true);
@@ -541,6 +595,7 @@ export function Account() {
       }
 
       const data = await response.json();
+      if (profileScopeRef.current !== scopeAtStart) return;
 
       setProfile((currentProfile) => ({
         ...currentProfile,
@@ -551,7 +606,9 @@ export function Account() {
       }));
     } catch (followError) {
       console.error(followError);
-      setError("Could not update follow status right now.");
+      if (profileScopeRef.current === scopeAtStart) {
+        setError("Could not update follow status right now.");
+      }
     } finally {
       setIsFollowSaving(false);
     }
@@ -564,8 +621,19 @@ export function Account() {
   const showFollowButton = isPublicProfile && !profile.isCurrentUser && (!isSignedIn || !isLoading);
   const profileHandle = displayName;
   const hasSpotifyProfile = Boolean(profile.spotifyProfileUrl);
+  const savedCount = resolveDisplayedCount({
+    tabStatus: savedTab.status,
+    itemsLength: savedAlbums.length,
+    profileCount: profile.savedCount,
+  });
+  const boardCount = resolveDisplayedCount({
+    tabStatus: boardsTab.status,
+    itemsLength: boards.length,
+    profileCount: profile.boardCount,
+  });
   const sidebarFacts = [
-    { label: "Albums", value: savedAlbums.length },
+    { label: "Albums", value: savedCount ?? "—" },
+    { label: "Boards", value: boardCount ?? "—" },
     { label: "Reviews", value: profile.reviewCount },
     { label: "Avg. Rating", value: averageRating },
     { label: "Followers", value: profile.followerCount },
@@ -750,6 +818,26 @@ export function Account() {
   }
 
   function renderSavedAlbums() {
+    if (savedTab.isLoading) {
+      return (
+        <AsyncState
+          isLoading
+          loadingVariant="grid"
+          loadingMessage="Loading saved albums..."
+        />
+      );
+    }
+
+    if (savedTab.error) {
+      return (
+        <TabErrorState
+          title="Saved albums unavailable"
+          error={savedTab.error}
+          onRetry={savedTab.retry}
+        />
+      );
+    }
+
     if (savedAlbums.length === 0) {
       return (
         <ProfileEmptyState
@@ -961,6 +1049,26 @@ export function Account() {
   }
 
   function renderActivity() {
+    if (activityTab.isLoading) {
+      return (
+        <AsyncState
+          isLoading
+          loadingVariant="list"
+          loadingMessage="Loading activity..."
+        />
+      );
+    }
+
+    if (activityTab.error) {
+      return (
+        <TabErrorState
+          title="Activity unavailable"
+          error={activityTab.error}
+          onRetry={activityTab.retry}
+        />
+      );
+    }
+
     return renderActivityFeed(activityItems, {
       title: "No activity yet",
       body: canManageProfile
@@ -976,7 +1084,7 @@ export function Account() {
           <div>
             <h2>Boards</h2>
             <p>
-              {sortedBoards.length} board{sortedBoards.length === 1 ? "" : "s"}
+              {boardCount === null ? "Boards" : `${boardCount} board${boardCount === 1 ? "" : "s"}`}
               {canManageProfile ? " in your library" : " on this profile"}
             </p>
           </div>
@@ -988,14 +1096,33 @@ export function Account() {
                 placeholder="New board name"
                 maxLength={80}
               />
-              <button type="submit" disabled={!newBoardTitle.trim() || isCreatingBoard}>
+              <button
+                type="submit"
+                disabled={!newBoardTitle.trim() || isCreatingBoard || boardsTab.status !== "ready"}
+              >
                 Create
               </button>
             </form>
           )}
         </div>
 
-        {sortedBoards.length === 0 ? (
+        {boardActionError && (
+          <p className="review-edit-error" role="alert">{boardActionError}</p>
+        )}
+
+        {boardsTab.isLoading ? (
+          <AsyncState
+            isLoading
+            loadingVariant="grid"
+            loadingMessage="Loading boards..."
+          />
+        ) : boardsTab.error ? (
+          <TabErrorState
+            title="Boards unavailable"
+            error={boardsTab.error}
+            onRetry={boardsTab.retry}
+          />
+        ) : sortedBoards.length === 0 ? (
           <ProfileEmptyState
             title="No boards yet"
             body={canManageProfile
@@ -1034,6 +1161,26 @@ export function Account() {
         <ProfileEmptyState
           title="Network is private"
           body="Following activity is only available from your own profile."
+        />
+      );
+    }
+
+    if (networkTab.isLoading) {
+      return (
+        <AsyncState
+          isLoading
+          loadingVariant="list"
+          loadingMessage="Loading network activity..."
+        />
+      );
+    }
+
+    if (networkTab.error) {
+      return (
+        <TabErrorState
+          title="Network activity unavailable"
+          error={networkTab.error}
+          onRetry={networkTab.retry}
         />
       );
     }
@@ -1120,7 +1267,7 @@ export function Account() {
   }
 
   function renderActiveTab() {
-    if (isLoading) {
+    if (isLoading || (isLoaded && (isPublicProfile || isSignedIn) && !error && !isProfileReady)) {
       return (
         <AsyncState
           isLoading
@@ -1295,7 +1442,7 @@ export function Account() {
                   <>
                     <button type="button" onClick={() => setActiveTab("saved")}>
                       <span>Albums</span>
-                      <strong>{savedAlbums.length}</strong>
+                      <strong>{savedCount ?? "—"}</strong>
                     </button>
                     <button type="button" onClick={() => setActiveTab("reviews")}>
                       <span>Reviews</span>
@@ -1389,7 +1536,16 @@ export function Account() {
 
                 <div className="profile-sidebar-section">
                   <h3>Activity Log</h3>
-                  {latestSidebarActivity.length === 0 ? (
+                  {(!error && ((!isProfileReady && isPublicProfile) || activityTab.isLoading)) ? (
+                    <p role="status">Loading activity…</p>
+                  ) : activityTab.error ? (
+                    <div role="alert">
+                      <p>{activityTab.error}</p>
+                      <button className="profile-secondary-button" type="button" onClick={activityTab.retry}>
+                        Retry
+                      </button>
+                    </div>
+                  ) : latestSidebarActivity.length === 0 ? (
                     <p>No activity logged yet.</p>
                   ) : (
                     <div className="profile-sidebar-activity">

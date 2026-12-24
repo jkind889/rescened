@@ -108,6 +108,8 @@ const albumCatalogSchema = new mongoose.Schema(
 
 albumCatalogSchema.index({ title: "text", artistDisplayName: "text", "artistCredits.name": "text" });
 albumCatalogSchema.index({ artistDisplayName: 1, title: 1 });
+// Duplicate-signal checks look up catalog candidates by releaseType and releaseYear.
+albumCatalogSchema.index({ releaseType: 1, releaseYear: 1 });
 albumCatalogSchema.index({ genres: 1 }, { sparse: true });
 // Artist pages list an artist's releases through explicit credit identities.
 albumCatalogSchema.index({ "artistCredits.artistId": 1 }, { sparse: true });

@@ -546,3 +546,39 @@ integration("comment activity is repeatable at the newest-20 boundary and focuse
   await removeComment({ commentId: replies.at(-1).commentId, actorUserId: "user_mod", reason: "spam" });
   assert.equal((await request("GET", `${path}?focus=${replies.at(-1).commentId}`)).body.focusedThread, null);
 });
+
+integration("$topN replyPreviews breaks equal-timestamp ties deterministically, skips deleted/removed replies, and continues cleanly via repliesCursor", async () => {
+  const review = await createReview();
+  const { comment: parent } = await comment(review, "user_parent", "Thread root");
+  const sameTime = new Date("2026-10-15T12:00:00.000Z");
+  // Insert out of commentId order with identical timestamps, plus deleted/removed rows.
+  const idA = "30000000-0000-4000-8000-000000000001";
+  const idB = "30000000-0000-4000-8000-000000000002";
+  const idC = "30000000-0000-4000-8000-000000000003";
+  const idD = "30000000-0000-4000-8000-000000000004";
+  const idE = "30000000-0000-4000-8000-000000000005";
+  const idDeleted = "30000000-0000-4000-8000-000000000000";
+  const idRemoved = "30000000-0000-4000-8000-00000000000a";
+
+  await ReviewComment.insertMany([
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u4", body: "Reply D", status: "visible", createdAt: sameTime, commentId: idD },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u_del", status: "deleted_by_author", createdAt: sameTime, commentId: idDeleted },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u2", body: "Reply B", status: "visible", createdAt: sameTime, commentId: idB },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u_mod", body: "Hidden mod", status: "removed_by_moderator", createdAt: sameTime, commentId: idRemoved },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u5", body: "Reply E", status: "visible", createdAt: sameTime, commentId: idE },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u1", body: "Reply A", status: "visible", createdAt: sameTime, commentId: idA },
+    { reviewId: review._id, parentCommentId: parent._id, userId: "u3", body: "Reply C", status: "visible", createdAt: sameTime, commentId: idC },
+  ]);
+
+  const thread = await request("GET", `/reviews/review/${review.reviewId}/comments`);
+  assert.equal(thread.status, 200);
+  const [root] = thread.body.comments;
+  assert.equal(root.replyCount, 5, "deleted and moderator-removed replies must not count toward replyCount");
+  assert.deepEqual(root.replies.map((reply) => reply.commentId), [idA, idB, idC], "$topN must break equal createdAt ties by commentId ascending");
+  assert.ok(root.repliesCursor, "repliesCursor must be emitted when visible replies exceed preview size");
+
+  const rest = await request("GET", `/reviews/review/${review.reviewId}/comments/${root.commentId}/replies?cursor=${encodeURIComponent(root.repliesCursor)}`);
+  assert.equal(rest.status, 200);
+  assert.deepEqual(rest.body.replies.map((reply) => reply.commentId), [idD, idE], "continuation must resume strictly after the third preview reply without duplicates or gaps");
+  assert.equal(rest.body.nextCursor, null);
+});

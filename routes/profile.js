@@ -8,10 +8,10 @@ const Review = require("../models/Reviews");
 const Board = require("../models/Board");
 const BoardItem = require("../models/BoardItem");
 const Like = require("../models/Like");
-const { CATALOG_ALBUM_FIELDS, leanQuery, normalizeCatalogAlbum, requireAlbumId } = require("./utils/albumCatalog");
+const { CATALOG_ALBUM_FIELDS, CATALOG_BOARD_LIST_FIELDS, leanQuery, normalizeCatalogAlbum, requireAlbumId } = require("./utils/albumCatalog");
 const { runReviewTransaction, assertPinnedReview, isReviewId, persistedReviewId } = require("./utils/reviewInteractions");
 const { NETWORK_ACTIVITY_LIMIT, getNetworkActivity } = require("./utils/networkActivity");
-const { formatBoard: libraryBoard, formatBoards, savedAlbums: getSavedAlbums } = require("./utils/boardLibrary");
+const { formatBoard: libraryBoard, formatBoards, savedAlbums: getSavedAlbums, userLibraryStats } = require("./utils/boardLibrary");
 const { transaction, claimBoard } = require("./utils/boardMutations");
 const { listListens, listenCalendar } = require("./utils/listeningDiary");
 const { getListenActivity } = require("./utils/listenActivity");
@@ -94,8 +94,8 @@ async function socialStats(userId, viewerId) {
   ]);
   return { followerCount, followingCount, ...reviews, isFollowing: Boolean(isFollowing), isCurrentUser: viewerId === userId };
 }
-async function formatBoard(board) {
-  return libraryBoard(board, { albums: true });
+async function formatBoard(board, options = {}) {
+  return libraryBoard(board, { albums: true, ...options });
 }
 // The most recently saved distinct albums, newest save first. Only the albums
 // the activity feed can show are joined to the catalog; deleted albums are
@@ -123,7 +123,7 @@ async function formatProfile(profile, viewerId = "") {
     authors([source.userId], { refresh: source.userId === viewerId ? [viewerId] : [] }),
     queuePreview(source),
     source.pinnedReviewId && typeof source.pinnedReviewId === "object" ? formatReview(source.pinnedReviewId) : null,
-    source.pinnedBoardId && typeof source.pinnedBoardId === "object" ? formatBoard(source.pinnedBoardId) : null,
+    source.pinnedBoardId && typeof source.pinnedBoardId === "object" ? formatBoard(source.pinnedBoardId, { albumFields: CATALOG_BOARD_LIST_FIELDS }) : null,
   ]);
   return { userId: source.userId, username: userMap.get(source.userId)?.username || DEFAULT_AUTHOR, imageUrl: userMap.get(source.userId)?.imageUrl || "", bio: source.bio || "", spotifyProfileUrl: source.spotifyProfileUrl || "", isPrivate: Boolean(source.isPrivate), favoriteAlbums, listeningNextAlbum: upNext[0] || null, upNext, queueCount, pinnedReview, pinnedBoard };
 }
@@ -142,14 +142,29 @@ async function formatPrivateProfile(profile) {
     listeningNextAlbum: null,
     upNext: [],
     queueCount: 0,
+    savedCount: 0,
+    boardCount: 0,
     pinnedReview: null,
     pinnedBoard: null,
   };
 }
-// The profile and its social counts load in parallel.
+async function safeLibraryStats(userId) {
+  try {
+    return await userLibraryStats(userId);
+  } catch (error) {
+    console.error("Failed to compute profile library stats:", error);
+    return { savedCount: null, boardCount: null };
+  }
+}
+// The profile, social counts, and library counts load in parallel. Hidden
+// private profiles never query boards or saved collections.
 async function profileResponse(profile, userId, viewerId, { hidden = false } = {}) {
-  const [formatted, stats] = await Promise.all([hidden ? formatPrivateProfile(profile) : formatProfile(profile, viewerId), socialStats(userId, viewerId)]);
-  return { ...formatted, ...stats };
+  const [formatted, stats, library] = await Promise.all([
+    hidden ? formatPrivateProfile(profile) : formatProfile(profile, viewerId),
+    socialStats(userId, viewerId),
+    hidden ? { savedCount: 0, boardCount: 0 } : safeLibraryStats(userId),
+  ]);
+  return { ...formatted, ...stats, ...library };
 }
 async function followable(userId) { if (Review.isDeletedAuthor(userId)) return false; return Boolean(await UserProfile.exists({ userId }) || await Review.exists({ userId })); }
 async function profileAccess(target, viewerId) { if (!(await followable(target))) return { status: 404, body: { error: "User not found" } }; const profile = await ensureProfile(target); if (profile.isPrivate && target !== viewerId) return { status: 403, body: PRIVATE_ERROR, profile }; return { status: 200, profile }; }
@@ -320,7 +335,7 @@ router.get("/:userId/rankings", async (req, res) => {
   }
 });
 router.get("/:userId/boards/:boardId", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); const requestedBoardId = String(req.params.boardId || "").trim().toLowerCase(); const board = requestedBoardId === "default" ? await leanQuery(Board.findOne({ userId: req.params.userId, isDefault: true })) : await leanQuery(Board.findOne({ boardId: publicBoardId(requestedBoardId), userId: req.params.userId })); if (!board) return res.status(404).json({ error: "Board not found" }); res.json(await formatBoard(board)); } catch { res.status(500).json({ error: "Failed to fetch board" }); } });
-router.get("/:userId/boards", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); res.json(await formatBoards(await leanQuery(Board.find({ userId: req.params.userId }).sort({ isDefault: -1, updatedAt: -1 })), { albums: true })); } catch { res.status(500).json({ error: "Failed to fetch boards" }); } });
+router.get("/:userId/boards", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); res.json(await formatBoards(await leanQuery(Board.find({ userId: req.params.userId }).sort({ isDefault: -1, updatedAt: -1 })), { albums: true, albumFields: CATALOG_BOARD_LIST_FIELDS })); } catch { res.status(500).json({ error: "Failed to fetch boards" }); } });
 router.get("/:userId/network", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); const [followers, following] = await Promise.all([leanQuery(Follow.find({ followingId: req.params.userId }, "followerId")), leanQuery(Follow.find({ followerId: req.params.userId }, "followingId"))]); const [fm, nm] = await Promise.all([authors(followers.map((row) => plain(row).followerId)), authors(following.map((row) => plain(row).followingId))]); res.json({ userId: req.params.userId, followers: followers.map((row) => fm.get(plain(row).followerId)), following: following.map((row) => nm.get(plain(row).followingId)), followerCount: followers.length, followingCount: following.length }); } catch { res.status(500).json({ error: "Failed to fetch network" }); } });
 router.get("/:userId/activity", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); res.json(await activity(req.params.userId, true, viewer(req))); } catch { res.status(500).json({ error: "Failed to fetch activity" }); } });
 router.get("/:userId/saved", async (req, res) => { try { const access = await profileAccess(req.params.userId, viewer(req)); if (access.status !== 200) return res.status(access.status).json(access.body); res.json(await getSavedAlbums(req.params.userId)); } catch { res.status(500).json({ error: "Failed to fetch saved albums" }); } });

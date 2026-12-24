@@ -292,6 +292,8 @@ test("profile pins resolve a board UUID to the internal relation and serialize a
     return profile;
   });
   t.mock.method(UserProfile, "findOne", () => populatedQuery(profile));
+  t.mock.method(Board, "countDocuments", async () => 1);
+  t.mock.method(BoardItem, "distinct", async () => []);
   t.mock.method(BoardItem, "find", () => chainQuery([]));
   t.mock.method(Follow, "countDocuments", async () => 0);
   t.mock.method(Review, "aggregate", async () => []);
