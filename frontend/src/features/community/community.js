@@ -1,12 +1,3 @@
-export const COMMUNITY_STATUSES = Object.freeze([
-  "pending",
-  "needs_changes",
-  "approved",
-  "rejected",
-  "duplicate",
-  "withdrawn",
-]);
-
 export const COMMUNITY_STATUS_LABELS = Object.freeze({
   pending: "Pending review",
   needs_changes: "Changes requested",

@@ -6,7 +6,6 @@ const Follow = require("../models/Follow");
 const Review = require("../models/Reviews");
 const Board = require("../models/Board");
 const BoardItem = require("../models/BoardItem");
-const Like = require("../models/Like");
 const { findAlbumByPublicId, normalizeCatalogAlbum } = require("./utils/albumCatalog");
 const { runReviewTransaction, assertPinnedReview, isReviewId, persistedReviewId } = require("./utils/reviewInteractions");
 const { NETWORK_ACTIVITY_LIMIT, getNetworkActivity } = require("./utils/networkActivity");
