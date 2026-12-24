@@ -4,6 +4,8 @@ import { API_BASE_URL } from "../config/api";
 import { getApiErrorMessage } from "../utils/apiErrors";
 import { CardLink, CardTitleLink } from "../Components/CardLink";
 import ArtistCredits from "../features/artists/ArtistCredits";
+import "../features/search/search.css";
+import "../features/community/community.css";
 import "../Components/Community/GenreSuggestion.css";
 import Cover from "../Components/Cover";
 

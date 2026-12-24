@@ -68,6 +68,7 @@ export function useAuth() { return { isLoaded: true, isSignedIn: true, userId: '
     await fs.writeFile(path.join(directory, 'entry.jsx'), `
 import React from 'react'; import { createRoot } from 'react-dom/client'; import { MemoryRouter } from 'react-router-dom';
 import ${JSON.stringify(path.join(frontend, 'src/reset.css'))}; import ${JSON.stringify(path.join(frontend, 'src/index.css'))}; import ${JSON.stringify(path.join(frontend, 'src/App.css'))};
+import ${JSON.stringify(path.join(frontend, 'src/features/community/community.css'))}; import ${JSON.stringify(path.join(frontend, 'src/features/community/suggestions.css'))};
 import SuggestionForm from ${JSON.stringify(path.join(frontend, 'src/Components/Community/SuggestionForm.jsx'))};
 import ModeratorDecision from ${JSON.stringify(path.join(frontend, 'src/Components/Community/ModeratorDecision.jsx'))};
 import SubmissionDetails from ${JSON.stringify(path.join(frontend, 'src/Components/Community/SubmissionDetails.jsx'))};

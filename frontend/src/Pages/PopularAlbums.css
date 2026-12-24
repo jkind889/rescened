@@ -1,0 +1,74 @@
+/* Popular albums page. Rules that App.css overrides later stay in App.css. */
+
+.popular-albums-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 1rem;
+}
+
+.popular-album-cover-fallback {
+  display: grid;
+  place-items: center;
+  padding: 0.45rem;
+  color: #475569;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.popular-album-info {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .popular-albums-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+:root[data-theme="light"] .popular-albums-page .popular-album-card {
+  border-color: var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: none;
+}
+
+.popular-albums-page .popular-album-card {
+  border-color: var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: none;
+}
+
+.popular-albums-page .popular-album-card:hover {
+  border-color: var(--app-accent);
+  background: var(--app-surface-strong);
+  color: var(--app-text);
+  box-shadow: none;
+}
+
+.popular-albums-page .popular-album-info h4 {
+  color: var(--app-text);
+}
+
+.popular-albums-page .popular-album-info p,
+.popular-albums-page .popular-albums-count {
+  color: var(--app-muted);
+}
+
+:root[data-theme="light"] .popular-albums-page .popular-album-card:hover {
+  border-color: var(--app-accent);
+  background: var(--app-surface-strong);
+  color: var(--app-text);
+  box-shadow: none;
+}
+
+:root[data-theme="light"] .popular-albums-page .popular-album-info h4,
+:root[data-theme="light"] .popular-albums-page .popular-album-info p,
+:root[data-theme="light"] .popular-albums-page .popular-albums-count {
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .popular-albums-page .popular-album-info p,
+:root[data-theme="light"] .popular-albums-page .popular-albums-count {
+  color: var(--app-muted);
+}

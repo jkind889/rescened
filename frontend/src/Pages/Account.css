@@ -1,0 +1,820 @@
+/* Profile page tabs, sidebar, activity, and Last.fm panel. Loaded by the profile
+   route only; rules that App.css overrides later stay in App.css. */
+
+.profile-board-create {
+  width: min(100%, 420px);
+}
+
+.profile-boards-grid {
+  margin-top: 1rem;
+}
+
+.profile-layout {
+  display: block;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.profile-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+}
+
+.profile-identity {
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 1rem;
+  min-height: 96px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.profile-identity h1 {
+  margin: 0.1rem 0 0.3rem;
+  font-size: clamp(1.9rem, 3vw, 2.35rem);
+  line-height: 1;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+}
+
+.profile-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.profile-name-row h1 {
+  margin-bottom: 0;
+}
+
+.profile-spotify-inline {
+  display: inline-flex;
+  width: fit-content;
+  margin-top: 0.55rem;
+  color: #f8fafc;
+  font-size: 0.92rem;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.profile-spotify-inline:hover {
+  color: #a8b3c2;
+}
+
+.profile-edit-link {
+  margin-top: 0;
+}
+
+.profile-follow-button {
+  margin-top: 0.2rem;
+}
+
+.profile-hero-links {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(74px, auto);
+  grid-template-columns: none;
+  gap: 0;
+  align-content: center;
+  align-items: center;
+  max-width: 100%;
+  min-height: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.profile-hero-links a,
+.profile-hero-links button,
+.profile-hero-stat {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.1rem 0.95rem;
+  border: 0;
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 160ms ease, transform 160ms ease;
+}
+
+.profile-hero-links a:last-child,
+.profile-hero-links button:last-child,
+.profile-hero-stat:last-child {
+  border-right: 0;
+}
+
+.profile-hero-links a:hover,
+.profile-hero-links button:hover {
+  color: #f8fafc;
+  transform: translateY(-1px);
+}
+
+.profile-hero-links span,
+.profile-hero-stat span {
+  color: #93a4b8;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.profile-hero-links strong,
+.profile-hero-stat strong {
+  color: #f8fafc;
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+.profile-hero-actions {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  justify-content: flex-end;
+}
+
+.profile-review-tab {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 1rem;
+}
+
+.profile-wide-panel {
+  grid-column: 1 / -1;
+}
+
+.profile-activity-item h3 a {
+  color: #f8fafc;
+  text-decoration: none;
+}
+
+.profile-activity-item h3 a:hover {
+  color: #a8b3c2;
+}
+
+.profile-activity-meta {
+  display: grid;
+  gap: 0.25rem;
+  justify-items: end;
+  color: #93a4b8;
+  font-size: 0.86rem;
+}
+
+.profile-activity-meta strong {
+  color: #f8fafc;
+  font-size: 0.95rem;
+}
+
+.profile-favorites-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.profile-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.profile-pin-card .profile-cover,
+.profile-pin-card .profile-cover-fallback,
+.profile-pin-card .board-preview-grid {
+  width: 76px;
+  aspect-ratio: 1 / 1;
+}
+
+.profile-pin-empty {
+  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.profile-favorite-card .profile-cover,
+.profile-favorite-card .profile-cover-fallback {
+  width: 100%;
+}
+
+.profile-album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 1rem;
+}
+
+.profile-saved-section {
+  display: grid;
+  gap: 1rem;
+}
+
+.profile-saved-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.profile-saved-toolbar h2,
+.profile-saved-toolbar p {
+  margin: 0;
+}
+
+.profile-saved-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.profile-saved-album {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.profile-saved-date {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.profile-saved-date strong {
+  color: #f8fafc;
+  font-size: 0.98rem;
+}
+
+.profile-album-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.profile-album-card-link {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.profile-album-card .profile-cover,
+.profile-album-card .profile-cover-fallback {
+  width: 100%;
+}
+
+.profile-more-link {
+  color: #a8b3c2;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+  text-transform: uppercase;
+}
+
+.profile-more-link:hover {
+  color: #f8fafc;
+}
+
+.profile-settings-panel {
+  overflow-x: auto;
+}
+
+.profile-sidebar {
+  display: none;
+}
+
+.profile-sidebar-banner {
+  height: 118px;
+  background:
+    linear-gradient(180deg, rgba(39, 93, 190, 0.88), rgba(0, 0, 0, 0.72)),
+    linear-gradient(135deg, #123f83, #3b102d);
+}
+
+.profile-sidebar-body {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.profile-sidebar-heading {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 0.8rem;
+  align-items: center;
+  margin-top: -2.5rem;
+}
+
+.profile-sidebar-avatar {
+  width: 56px;
+  height: 56px;
+  border: 3px solid #f8fafc;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #111111;
+}
+
+.profile-sidebar-heading h2,
+.profile-sidebar-heading p,
+.profile-sidebar-bio,
+.profile-sidebar-section h3,
+.profile-sidebar-section p,
+.profile-sidebar-facts,
+.profile-sidebar-facts dd {
+  margin: 0;
+}
+
+.profile-sidebar-heading h2 {
+  font-size: 1.35rem;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.profile-sidebar-bio {
+  line-height: 1.5;
+}
+
+.profile-sidebar-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.profile-sidebar-facts div {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0.2rem;
+}
+
+.profile-sidebar-section {
+  display: grid;
+  gap: 0.75rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.profile-sidebar-section:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.profile-sidebar-activity {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.profile-sidebar-activity-row .profile-cover,
+.profile-sidebar-activity-row .profile-cover-fallback {
+  width: 44px;
+  border-radius: 6px;
+}
+
+.profile-sidebar-activity-row div {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.profile-sidebar-activity-row time {
+  color: #93a4b8;
+  font-size: 0.78rem;
+}
+
+.profile-rating-scale {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  color: #93a4b8;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.profile-rating-scale div {
+  height: 8px;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, #475569, #94a3b8, #f8fafc);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+@media (max-width: 640px) {
+  .profile-activity-item {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+
+  .profile-activity-item time {
+    grid-column: 2;
+  }
+
+  .profile-saved-row {
+    grid-template-columns: 52px minmax(0, 1fr);
+  }
+
+  .profile-saved-album {
+    display: contents;
+  }
+
+  .profile-saved-date,
+  .profile-saved-row .profile-secondary-button {
+    grid-column: 2;
+  }
+}
+
+@media (max-width: 980px) {
+  .profile-identity,
+  .profile-hero-actions {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .profile-identity > div {
+    min-width: 0;
+  }
+
+  .profile-name-row {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .profile-hero-links {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .profile-hero-links a,
+  .profile-hero-links button,
+  .profile-hero-stat {
+    padding: 0.1rem 0.75rem;
+  }
+
+  .profile-sidebar {
+    position: static;
+  }
+
+  .profile-favorites-grid {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .profile-pin-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .profile-hero {
+    padding: 1rem;
+  }
+
+  .profile-identity {
+    align-items: flex-start;
+    flex-direction: column;
+    grid-row: auto;
+  }
+
+  .profile-avatar {
+    width: 68px;
+    height: 68px;
+  }
+
+  .profile-hero-actions {
+    justify-content: flex-start;
+  }
+
+  .profile-sidebar-facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+:root[data-theme="light"] .profile-hero-links strong,
+:root[data-theme="light"] .profile-hero-stat strong {
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .profile-spotify-inline {
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .profile-spotify-inline:hover {
+  color: var(--app-accent);
+}
+
+:root[data-theme="light"] .profile-activity-item {
+  border-color: var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .profile-activity-item:hover {
+  border-color: var(--app-accent);
+  background: var(--app-surface-strong);
+}
+
+:root[data-theme="light"] .profile-activity-item h3 a,
+:root[data-theme="light"] .profile-activity-item h3 a:hover,
+:root[data-theme="light"] .profile-activity-meta strong {
+  color: var(--app-text);
+}
+
+:root[data-theme="light"] .profile-activity-item time,
+:root[data-theme="light"] .profile-activity-item p,
+:root[data-theme="light"] .profile-activity-meta {
+  color: var(--app-muted);
+}
+
+/* Listening activity shares the feed layout with a distinct diary accent. */
+.profile-activity-item--listen {
+  border-left: 3px solid #83c6b2;
+  background: linear-gradient(110deg, rgba(131, 198, 178, 0.08), rgba(0, 0, 0, 0.58));
+}
+
+.profile-activity-item .profile-listen-badge,
+.profile-sidebar-activity-row .profile-listen-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: #a6ddcc;
+}
+
+.profile-listen-badge span {
+  color: inherit;
+}
+
+.profile-activity-item .profile-listen-date {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  color: #a6bcb5;
+}
+
+.profile-activity-item .profile-listen-date time {
+  font-size: inherit;
+  color: inherit;
+}
+
+:root[data-theme="light"] .profile-activity-item--listen {
+  border-left-color: #28765f;
+  background: var(--app-surface-strong);
+}
+
+:root[data-theme="light"] .profile-listen-badge,
+:root[data-theme="light"] .profile-listen-badge span {
+  color: #28765f;
+}
+
+@media (max-width: 640px) {
+  .profile-activity-item--listen .profile-activity-meta {
+    grid-column: 2 / -1;
+    justify-items: start;
+  }
+}
+
+/* Last.fm connection and album-name mapping review */
+.lastfm-panel {
+  grid-column: 1 / -1;
+}
+
+.lastfm-panel h2,
+.lastfm-panel h3 {
+  margin: 0;
+}
+
+.lastfm-panel .profile-section-header {
+  flex-wrap: wrap;
+}
+
+.lastfm-state-paused,
+.lastfm-resolution-unresolved,
+.lastfm-resolution-unavailable {
+  border-color: rgba(251, 191, 36, 0.4);
+  color: #fbbf24;
+}
+
+.lastfm-state-disconnected {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--app-danger);
+}
+
+.lastfm-connection-summary strong {
+  overflow-wrap: anywhere;
+  font-size: 0.78rem;
+}
+
+.lastfm-error-text,
+.lastfm-danger-button {
+  color: var(--app-danger) !important;
+}
+
+.lastfm-events {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.lastfm-events .profile-section-header select {
+  min-height: 34px;
+  padding: 0.35rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #050505;
+  color: #f8fafc;
+}
+
+.lastfm-event-meta {
+  justify-items: end;
+  flex: 0 0 auto;
+}
+
+.lastfm-time-zone {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.lastfm-time-zone label,
+.lastfm-detection-heading span,
+.lastfm-play-list span,
+.lastfm-detection-note {
+  color: #9fb0c4;
+  font-size: 0.72rem;
+}
+
+.lastfm-time-zone select,
+.lastfm-time-zone input {
+  min-height: 34px;
+  max-width: 100%;
+  padding: 0.35rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #050505;
+  color: #f8fafc;
+}
+
+.lastfm-detection {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.65rem;
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  background: rgba(0, 0, 0, 0.4);
+}
+
+/* Light mode: the profile Last.fm tab uses white surfaces instead of the
+   gray page background and the translucent-black dark-mode cards. */
+:root[data-theme="light"] .lastfm-panel,
+:root[data-theme="light"] .lastfm-panel .lastfm-connection-summary,
+:root[data-theme="light"] .lastfm-panel .lastfm-event,
+:root[data-theme="light"] .lastfm-panel .lastfm-detection,
+:root[data-theme="light"] .lastfm-panel .album-action-button,
+:root[data-theme="light"] .lastfm-panel .profile-secondary-button,
+:root[data-theme="light"] .lastfm-panel .album-action-button:hover,
+:root[data-theme="light"] .lastfm-panel .profile-secondary-button:hover {
+  background: #ffffff;
+}
+
+:root[data-theme="light"] .lastfm-panel select,
+:root[data-theme="light"] .lastfm-panel input {
+  border-color: var(--app-line-strong);
+  background: #ffffff;
+  color: var(--app-text);
+}
+
+.lastfm-detection-heading > div,
+.lastfm-play-list li > div:first-child {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.lastfm-detection-heading a {
+  color: inherit;
+}
+
+.lastfm-play-list {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lastfm-detection-note {
+  margin: 0;
+}
+
+.lastfm-detection-hold {
+  color: #fbbf24;
+}
+
+.lastfm-auto-diary {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.65rem;
+  border: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.lastfm-auto-diary > div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.lastfm-auto-diary span,
+.lastfm-play-note {
+  color: #9fb0c4;
+  font-size: 0.72rem;
+}
+
+.lastfm-auto-diary .profile-secondary-button {
+  justify-self: start;
+}
+
+.lastfm-play-note {
+  max-width: 28rem;
+  text-align: right;
+}
+
+@media (max-width: 640px) {
+  .lastfm-event-meta {
+    justify-items: start;
+  }
+
+  .lastfm-play-note {
+    text-align: left;
+  }
+}
+
+.lastfm-detection-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.profile-activity-ranking {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--app-soft);
+  font-size: 0.8rem;
+}
+
+.profile-activity-ranking span {
+  display: inline-block;
+  min-width: 1.4rem;
+  color: var(--app-muted);
+}
+
+/* Keep profile review search usable alongside sorting on narrow screens. */
+.profile-review-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+}
+.profile-review-search label { font-size: 0.875rem; }
+.profile-review-search-controls { display: flex; gap: 0.5rem; flex-wrap: wrap; min-width: 0; }
+.profile-review-search input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--app-line-strong);
+  border-radius: 6px;
+  background: var(--app-surface);
+  color: inherit;
+  font: inherit;
+}
+.profile-review-search input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.profile-review-search button { min-height: 44px; }
+.profile-review-status { font-size: 0.875rem; }
+
+.profile-review-tab > .profile-panel { min-width: 0; }
+.profile-review-tab .profile-section-header { flex-wrap: wrap; }
+.profile-review-tab .profile-section-header select { min-width: 0; max-width: 100%; }
+.profile-review-tab .profile-review-list,
+.profile-review-tab .profile-review-card { grid-template-columns: minmax(0, 1fr); min-width: 0; }

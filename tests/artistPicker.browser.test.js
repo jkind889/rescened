@@ -53,6 +53,7 @@ export function useAuth() { return { ...useSyncExternalStore(subscribe, () => st
     await fs.writeFile(path.join(directory, 'entry.jsx'), `
 import React, { useState } from 'react'; import { createRoot } from 'react-dom/client';
 import ${JSON.stringify(path.join(frontend, 'src/reset.css'))}; import ${JSON.stringify(path.join(frontend, 'src/index.css'))}; import ${JSON.stringify(path.join(frontend, 'src/App.css'))};
+import ${JSON.stringify(path.join(frontend, 'src/features/community/community.css'))}; import ${JSON.stringify(path.join(frontend, 'src/features/community/suggestions.css'))};
 import { ArtistPicker } from ${JSON.stringify(path.join(frontend, 'src/features/artists/ArtistPicker.jsx'))};
 
 // In-page fetch stub. Each request waits until the test answers it. With

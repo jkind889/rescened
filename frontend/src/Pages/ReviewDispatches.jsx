@@ -3,6 +3,8 @@ import { useAuth } from "@clerk/react";
 import { API_BASE_URL } from "../config/api";
 import ProfileReviewCard from "../Components/ProfileReviewCard";
 import { getApiErrorMessage } from "../utils/apiErrors";
+import "./pageTheme.css";
+import "../features/reviews/reviews.css";
 
 const POPULAR_REVIEW_LIMIT = 12;
 

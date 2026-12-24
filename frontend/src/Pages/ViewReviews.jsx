@@ -6,6 +6,8 @@ import ReviewList from "../Components/ReviewList";
 import { getApiErrorMessage } from "../utils/apiErrors";
 import { REVIEW_SORTS, REVIEW_SORT_OPTIONS } from "../utils/reviewSorts";
 import { replaceReview, updateReview } from "../features/reviews/reviews";
+import "./pageTheme.css";
+import "../features/reviews/reviews.css";
 
 function appendUniqueReviews(current, incoming) {
     const ids = new Set(current.map((review) => review.reviewId));

@@ -11,6 +11,8 @@ import PickAlbum from "../Components/PickAlbum";
 import ShareButton from "../Components/ShareButton";
 import { moveItem } from "../features/queue/queue";
 import { earlierOrderTarget, normalizeDraft, orderLimitOf, rankMap, sameOrder, saveBoardOrder, saveBoardSettings, saveBoardNote } from "../features/boards/boardOrder";
+import "./pageTheme.css";
+import "../features/boards/boardPages.css";
 import "../features/boards/boards.css";
 import Cover from "../Components/Cover";
 import { CardLink, CardTitleLink } from "../Components/CardLink";

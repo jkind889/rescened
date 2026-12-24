@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "@clerk/react";
 import AsyncState from "../Components/Loading/AsyncState";
 import { getApiErrorMessage } from "../utils/apiErrors";
+import "./pageTheme.css";
+import "./Notifications.css";
 
 const PREFERENCE_OPTIONS = [
   { type: "review_like", label: "Likes on your reviews" },

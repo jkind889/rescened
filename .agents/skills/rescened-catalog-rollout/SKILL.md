@@ -4,7 +4,7 @@ description: >-
   Run Rescened's artifact-driven ListenBrainz/MusicBrainz catalog batch
   workflow: fetch, checksum, validate, dry-run, review, explicitly apply, and
   verify. Use for broad catalog growth or refresh; not interactive search,
-  community submissions, legacy migration, or cover-only backfills.
+  community submissions, or cover-only backfills.
 ---
 
 # Rescened catalog rollout

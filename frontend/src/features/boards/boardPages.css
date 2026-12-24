@@ -1,0 +1,325 @@
+/* Board list and board detail pages. Loaded by the board routes only; rules
+   that App.css overrides later stay in App.css. */
+
+.boards-header,
+.board-detail-header {
+  display: grid;
+  gap: 1rem;
+  margin-bottom: 1.6rem;
+}
+
+.boards-header {
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);
+  align-items: end;
+}
+
+.boards-empty {
+  display: grid;
+  gap: 0.7rem;
+  place-items: start;
+  min-height: 220px;
+  color: #9f9fa6;
+}
+
+.board-title-form {
+  align-items: stretch;
+}
+
+.board-detail-actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.board-detail-actions > input {
+  max-width: 420px;
+}
+
+.board-album-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 1rem;
+}
+
+.board-album-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.65rem;
+}
+
+.board-album-card .card-link,
+.board-album-row .card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.board-album-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.board-album-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.7rem;
+}
+
+.board-album-row .card-link {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 0.8rem;
+  align-items: center;
+}
+
+.board-album-row strong,
+.board-album-row em {
+  grid-column: 2;
+}
+
+@media (max-width: 760px) {
+  .boards-header {
+    grid-template-columns: 1fr;
+  }
+
+  .board-title-form input,
+  .board-detail-actions > input {
+    max-width: 100%;
+  }
+
+  .board-album-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.boards-page,
+.board-detail-page {
+  width: min(100%, 1180px);
+}
+
+.board-detail-actions select,
+.board-listens-modal button:not(.review-modal-close) {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--app-line);
+  border-radius: 0;
+  background: var(--app-bg);
+  color: var(--app-text);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.board-album-listening {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+
+.board-album-listening p {
+  margin: 0;
+  color: var(--app-muted);
+  overflow-wrap: anywhere;
+}
+
+.board-album-listening .board-album-membership {
+  color: var(--app-text);
+}
+
+.board-album-card {
+  align-content: start;
+}
+
+.board-album-row {
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.6fr) auto;
+}
+
+.board-listening-help {
+  margin: 0 0 1.25rem;
+  color: var(--app-muted);
+  font-size: 0.8rem;
+}
+
+.board-listens-modal {
+  box-sizing: border-box;
+  width: min(620px, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+.board-listens-modal h2 {
+  margin: 0 2rem 0.75rem 0;
+  font-size: 1.35rem;
+}
+
+.board-listens-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.board-listens-tabs button[aria-pressed="true"] {
+  border-color: var(--app-accent);
+  color: var(--app-accent);
+}
+
+.board-listens-list {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+}
+
+.board-listens-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.board-listens-modal button:disabled,
+.board-remove-album:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.board-listens-list li.is-in-board {
+  color: var(--app-muted);
+  opacity: 0.65;
+}
+
+.board-listens-list li.is-in-board button,
+.board-listens-list li.is-in-board .listen-source-label {
+  color: var(--app-muted);
+}
+
+.board-listens-list li.is-in-board button:disabled {
+  opacity: 1;
+}
+
+.board-listens-message {
+  font-size: 0.85rem;
+  color: var(--app-accent);
+}
+
+@media (max-width: 760px) {
+  .board-album-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.board-share-button {
+  min-height: 44px;
+}
+
+.pick-album-button:disabled,
+.board-description-form button:disabled {
+  color: var(--app-muted);
+  cursor: default;
+}
+
+.board-description-form {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 640px;
+}
+
+.board-description-form textarea {
+  width: 100%;
+  min-height: 9rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--app-line);
+  border-radius: 0;
+  background: var(--app-surface);
+  color: var(--app-text);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.board-description-form textarea:focus {
+  border-color: var(--app-accent);
+  outline: none;
+}
+
+.board-description-form > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.board-description-form small {
+  color: var(--app-muted);
+  font-size: 0.75rem;
+}
+
+.pick-album {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0 0 1.25rem;
+}
+
+.pick-album-result {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.4rem 0.8rem 0.4rem 0.4rem;
+  border: 1px solid var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text);
+  text-decoration: none;
+}
+
+.pick-album-result:hover {
+  border-color: var(--app-accent);
+}
+
+.pick-album-result img,
+.pick-album-fallback {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  background: var(--app-surface-strong);
+}
+
+.pick-album-fallback {
+  display: grid;
+  place-items: center;
+  color: var(--app-muted);
+  font-size: 0.6rem;
+}
+
+.pick-album-result > span {
+  display: grid;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.pick-album-result small,
+.pick-album-result em {
+  color: var(--app-muted);
+  font-size: 0.75rem;
+  font-style: normal;
+}
+
+.pick-album-result strong {
+  overflow-wrap: anywhere;
+}
+
+.pick-album-message {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 0.85rem;
+}

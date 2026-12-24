@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { RedirectToSignIn, useAuth } from "@clerk/react";
 import AsyncState from "../Components/Loading/AsyncState";
+import "./pageTheme.css";
+import "../features/profile/profile.css";
 
 const tabs = [
   { id: "followers", label: "Followers" },

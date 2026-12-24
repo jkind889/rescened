@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
 /*
- * Fill catalog albums that do not have artwork.  This command deliberately
- * lives outside the legacy migration flow: it is safe to run repeatedly on a
- * live catalog and never replaces a cover that appeared after the scan.
+ * Fill catalog albums that do not have artwork.  It is safe to run
+ * repeatedly on a live catalog and never replaces a cover that appeared after the scan.
  */
 
 require("dotenv").config({ quiet: true });

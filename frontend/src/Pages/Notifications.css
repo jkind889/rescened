@@ -1,0 +1,156 @@
+/* Notifications page. Rules that App.css overrides later stay in App.css. */
+
+.notifications-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.notification-unread-dot {
+  position: absolute;
+  top: 1.15rem;
+  left: 0.35rem;
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
+}
+
+.notification-avatar-wrap {
+  width: 52px;
+  height: 52px;
+}
+
+.notification-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid rgba(248, 250, 252, 0.14);
+  object-fit: cover;
+}
+
+.notification-avatar-fallback {
+  border: 1px solid rgba(248, 250, 252, 0.24);
+  background: #18181b;
+  color: #f8fafc;
+  font-weight: 800;
+}
+
+.notification-copy {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.notification-copy h2,
+.notification-copy p {
+  margin: 0;
+}
+
+.notification-row time {
+  white-space: nowrap;
+  justify-self: end;
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .notification-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .notification-row time {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+.notifications-page {
+  width: min(100%, 920px);
+}
+
+.notifications-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+.notification-settings {
+  display: grid;
+  gap: 0.85rem;
+  padding: 1.1rem;
+  border: 1px solid var(--app-line);
+  background: var(--app-bg);
+}
+
+.notification-settings h2 {
+  margin: 0;
+  color: var(--app-accent);
+  font-family: var(--app-font);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.notification-settings ul {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-settings label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  cursor: pointer;
+}
+
+.notification-settings input[type="checkbox"] {
+  margin-top: 0.2rem;
+  accent-color: var(--app-accent);
+}
+
+.notification-settings input[type="checkbox"]:disabled + span {
+  cursor: default;
+}
+
+.notification-settings label span {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.notification-settings strong {
+  color: var(--app-text);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.notification-settings small,
+.notification-settings-note {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 0.82rem;
+}
+
+.notification-settings-error {
+  margin: 0;
+  color: var(--app-danger);
+  font-size: 0.85rem;
+}
+
+.notifications-more {
+  justify-self: center;
+  margin-top: 1rem;
+}

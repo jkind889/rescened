@@ -12,6 +12,8 @@ import {
   requestCommunityJson,
 } from "../features/community/community.js";
 import useMediaQuery from "../features/community/useMediaQuery.js";
+import "../features/community/community.css";
+import "../features/community/suggestions.css";
 
 const MODERATION_PATH = "/moderation/album-suggestions";
 const STATUS_OPTIONS = [

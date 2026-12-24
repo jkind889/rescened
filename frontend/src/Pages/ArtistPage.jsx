@@ -20,6 +20,7 @@ import ArtistDiscography from "../features/artists/ArtistDiscography";
 import ArtistBiography from "../features/artists/ArtistBiography";
 import ArtistCoverCycle from "../features/artists/ArtistCoverCycle";
 import ArtistBiographyModeration from "../features/artists/ArtistBiographyModeration";
+import "../features/search/search.css";
 import "../Components/Community/GenreSuggestion.css";
 import "../features/artists/ArtistPage.css";
 

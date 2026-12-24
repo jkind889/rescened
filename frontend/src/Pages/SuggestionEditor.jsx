@@ -11,6 +11,8 @@ import {
   requestCommunityJson,
 } from "../features/community/community";
 import { clearDraft, suggestionDraftKey } from "../features/community/drafts.js";
+import "../features/community/community.css";
+import "../features/community/suggestions.css";
 
 function EditorError({ error, onRetry = null }) {
   if (!error) {

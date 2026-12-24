@@ -10,7 +10,7 @@ The [central error and status code reference](./ERROR_CODES.md) is the maintaine
 
 The backend now recognizes two submission types. A `new_album` approval either creates a catalog album or links without overwriting an existing album. A `catalog_correction` approval applies an explicit subset of proposed field groups to one existing album. The anonymous approved-submission feed is implemented on the contributor router, not the moderator router.
 
-The React workflow now includes a contributor correction form, baseline/current/proposed moderator diff, `applyFields` selection, a visible submission-type queue filter, and a public approved-feed page. Historical approval/catalog-revision reconciliation is implemented as a dry-run-first operator command, and dedicated replica-set correction coverage is included in the integration suite. Final rollout still requires running the reviewed reconciliation artifact in the target environment and completing a signed-in smoke pass.
+The React workflow now includes a contributor correction form, baseline/current/proposed moderator diff, `applyFields` selection, a visible submission-type queue filter, and a public approved-feed page. Dedicated replica-set correction coverage is included in the integration suite. Historical approval metadata and catalog revisions have been reconciled in every environment. Final rollout still requires a signed-in smoke pass.
 
 ## The sixty-second mental model
 
@@ -268,7 +268,7 @@ There are four related concurrency protections:
 - **Catalog revision guard:** correction, import refresh, and cover backfill condition on the revision they read and advance it on a successful maintained mutation.
 - **Idempotent completed approval:** a retry returns the already linked album without another patch, provider call, catalog row, or audit event.
 
-Existing catalog rows must be reconciled to an explicit positive `catalogRevision` before correction rollout. Likewise, historical approvals need reviewed `approvedAt` and publication-type backfill before they can appear in the feed. The runtime does not guess either value.
+Every catalog row needs an explicit positive `catalogRevision` before it can be corrected, and every approval needs `approvedAt` and a publication type before it can appear in the feed. Rows that predate these fields have been reconciled. The runtime does not guess either value.
 
 ### Bulk approval
 
@@ -396,7 +396,7 @@ Unexpected errors use the route's operation-specific fallback message and status
 | A correction has no selectable fields | Reload detail and confirm `proposedChanges` and server-computed `correctionDiff` are present. The decision form derives its checkboxes from those proposed groups. |
 | A suggestion revision page fails before loading | Inspect the current `correctionFlow` declaration in `SuggestionEditor.jsx`; it references `submission` before that state variable is initialized. Lint/build do not execute the route. |
 | Correction approval returns `CATALOG_CHANGED` | The target was mutated after the stored baseline. Ask for a revision so the contributor and moderator review current values. |
-| Older approvals do not appear in `/suggestions/approved` | The feed requires explicit `approvedAt` and publication type. Run the reviewed historical reconciliation before rollout. |
+| Older approvals do not appear in `/suggestions/approved` | The feed requires explicit `approvedAt` and publication type, and a current catalog album. Inspect the submission for a missing value; the approval transaction writes both. |
 | No cover was published | Direct URL may be blank and CAA resolution is best effort. Approval is intentionally not blocked by artwork failure. |
 | A decision returns a state conflict | Another command or revision changed the record. Reload before retrying. |
 | A command returns 429 | Read the `Retry-After` header; the moderator bucket is per authenticated user and process. |
@@ -410,7 +410,7 @@ For a focused moderator backend check:
 node --test tests/submissions.test.js tests/moderation.test.js tests/deferredSubmissions.test.js
 ```
 
-These suites use mocked persistence for route, normalization, serialization, authorization, queue, command, and approval contracts. `tests/deferredSubmissions.test.js` covers typed correction normalization, feed privacy/current-catalog behavior/cursor progress, reconciliation planning, and selected-field correction application. Route-level create/revise and strict moderator command coverage remains in the existing submission/moderation suites.
+These suites use mocked persistence for route, normalization, serialization, authorization, queue, command, and approval contracts. `tests/deferredSubmissions.test.js` covers typed correction normalization, feed privacy/current-catalog behavior/cursor progress, and selected-field correction application. Route-level create/revise and strict moderator command coverage remains in the existing submission/moderation suites.
 
 For real Mongo transaction behavior:
 
@@ -473,9 +473,9 @@ Reports never hide a comment on their own, and reporters are visible only to mod
 | Request changes, reject, and mark duplicate | Implemented |
 | Transactional create approval | Implemented |
 | Link-only approval to existing `albumId` | Implemented |
-| Transactional selected-field correction | Backend and contributor/moderator UI implemented under [Moderator-approved catalog corrections](./PHASE_2_SUBMISSIONS.md#moderator-approved-catalog-corrections); reviewed existing-row reconciliation and correction-specific integration proof are implemented |
+| Transactional selected-field correction | Backend and contributor/moderator UI implemented under [Moderator-approved catalog corrections](./PHASE_2_SUBMISSIONS.md#moderator-approved-catalog-corrections); correction-specific integration proof is implemented |
 | Comment report queue, remove, and dismiss | Implemented under [review comments](./REVIEW_COMMENTS.md); restore is reserved but not implemented |
-| Public approved-submission feed | Backend `GET /suggestions/approved`, minimal serializer, reconciliation command, and `/community/approved` page implemented |
+| Public approved-submission feed | Backend `GET /suggestions/approved`, minimal serializer, and `/community/approved` page implemented |
 
 ## Album name mapping decisions
 

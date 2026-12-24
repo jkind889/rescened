@@ -304,7 +304,7 @@ test("board description editor allows and saves all 500 characters", async () =>
 test("board description editor provides five readable, resizable rows", () => {
   const textarea = source.match(/<textarea[\s\S]*?aria-label="Board description"[\s\S]*?\/>/)[0];
   assert.match(textarea, /rows=\{5\}/);
-  const styles = read("App.css").match(/\.board-description-form textarea \{([^}]+)\}/)[1];
+  const styles = read("features/boards/boardPages.css").match(/\.board-description-form textarea \{([^}]+)\}/)[1];
   assert.match(styles, /min-height: 9rem;/);
   assert.match(styles, /font-size: 1rem;/);
   assert.match(styles, /line-height: 1\.5;/);

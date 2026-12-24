@@ -1,6 +1,6 @@
 # Phase 3 Community Submission UI
 
-Status: New-album, catalog-correction, moderator, and approved-feed UI implemented and building; runtime smoke, one revision-route fix, and data reconciliation remain rollout work.
+Status: New-album, catalog-correction, moderator, and approved-feed UI implemented and building; runtime smoke and one revision-route fix remain rollout work.
 
 This document records the contributor, moderator, and public approved-feed screens that sit on top of the Phase 2 submission API. It describes the visible route and workflow boundary only; the [Phase 2 community album submissions contract](./PHASE_2_SUBMISSIONS.md) remains the source of truth for persistence, validation, authorization, status transitions, duplicate signals, and approval publication. For a code-level moderator walkthrough and current constraints, see the [Moderator implementation guide](./MODERATOR_IMPLEMENTATION_GUIDE.md).
 
@@ -71,4 +71,4 @@ The UI calls the Phase 2 HTTP routes and renders their public representations. I
 
 The two boolean flags are disabled when absent or set to any value other than `true` (case-insensitive, with surrounding whitespace ignored).
 
-The correction editor, album-detail entry point, moderator diff/field selection, public feed page, submission-type queue filter, and Community navigation are present. Remaining rollout work is executing the reviewed historical reconciliation in the target environment plus a signed-in runtime workflow smoke test; a homepage feed section remains optional product work.
+The correction editor, album-detail entry point, moderator diff/field selection, public feed page, submission-type queue filter, and Community navigation are present. Remaining rollout work is a signed-in runtime workflow smoke test; a homepage feed section remains optional product work.

@@ -3,6 +3,7 @@ import { useAuth } from "@clerk/react";
 import { useNavigate } from "react-router-dom";
 import { API_BASE_URL } from "../config/api.js";
 import { LASTFM_CONNECTION_PATH, requestLastfmJson } from "../features/lastfm/lastfm.js";
+import "../features/community/community.css";
 
 export default function LastfmCallback() {
   const { getToken, isLoaded, isSignedIn } = useAuth();

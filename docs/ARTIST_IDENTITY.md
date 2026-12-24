@@ -406,7 +406,7 @@ MusicBrainz core data is CC0. The section credits MusicBrainz and links to the a
 - Credits without an MBID stay unlinked. There is no name matching, and the suggestion and correction forms have no artist search or picker. Contributors can propose identity only through a MusicBrainz prefill or by keeping an existing credit's name.
 - Moderator details show a credit's `artistId` and MusicBrainz link. They do not show the registry artist's own name.
 - User-owned credits are linked only when a plan is made with `--link-user-owned`. Otherwise, link them through reviewed corrections.
-- Legacy migration and the importer's provider adapters still drop join phrases from credits.
+- The importer's provider adapters still drop join phrases from credits.
 - Listening stats and activity still use credit names. Catalog search expands by identity only for exact registry names and reviewed aliases, and only while artist pages are enabled.
 - Reviewed aliases are a checked-in table, not stored registry data. There is no alias editor or MusicBrainz alias import yet.
 - Artist pages have no artist photo; the header shows stored release cover art, which is not a portrait (see [Header cover art](#header-cover-art)). Cached, flagged Wikipedia excerpts are described in [artist biographies](ARTIST_BIOGRAPHIES.md). The MusicBrainz discography is flagged off by default, reads its total before local filtering, and has no persisted cache.

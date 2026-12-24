@@ -13,6 +13,8 @@ import {
 } from "../features/community/community";
 import useMediaQuery from "../features/community/useMediaQuery";
 import { useArtistLinkingState } from "../features/artists/useArtistLinking";
+import "../features/community/community.css";
+import "../features/community/suggestions.css";
 
 const PAGE_LIMIT = 20;
 
