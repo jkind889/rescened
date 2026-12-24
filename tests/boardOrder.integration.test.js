@@ -415,3 +415,98 @@ integration("board lists format every board from one read, matching each board's
   noInternalIds(publicBoards.body);
   assert.deepEqual(await formatBoards([]), []);
 });
+
+integration("profile savedCount/boardCount reflect deduplicated live shelf and board list endpoints trim tracks/externalReferences", async () => {
+  const richAlbum = await AlbumCatalog.create({
+    albumId: crypto.randomUUID(),
+    title: "Tracklist Heavy LP",
+    artistDisplayName: "Detailed Artist",
+    releaseType: "ep",
+    releaseDate: "2026-02-01",
+    releaseDatePrecision: "day",
+    releaseYear: 2026,
+    label: "Test Label",
+    cover: "https://example.test/rich.jpg",
+    tracks: [
+      { trackId: crypto.randomUUID(), discNumber: 1, trackNumber: 1, title: "Opening Track", durationMs: 210000 },
+      { trackId: crypto.randomUUID(), discNumber: 1, trackNumber: 2, title: "Second Track", durationMs: 195000 },
+    ],
+    externalReferences: [
+      { provider: "musicbrainz", entityType: "release-group", externalId: crypto.randomUUID(), url: "https://musicbrainz.org/release-group/example" },
+    ],
+    catalogSource: "manual",
+  });
+  albums.push(richAlbum);
+
+  const [explicitOnly, listenOnly, doomedAlbum] = albums;
+  const boardA = await createBoard("Board A");
+  const boardB = await createBoard("Board B");
+  await save(boardA, richAlbum);
+  await save(boardB, richAlbum); // duplicate across boards must count once
+  await save(boardA, explicitOnly);
+  await save(boardA, doomedAlbum);
+  const listened = await request("POST", "/diary", {
+    key: crypto.randomUUID(),
+    body: { albumId: listenOnly.albumId, listenedOn: "2026-10-05", timeZone: "UTC", boardIds: [boardB] },
+  });
+  assert.equal(listened.status, 201, JSON.stringify(listened.body));
+  // Delete one album from catalog: savedCount must exclude dangling items just like /saved.
+  await AlbumCatalog.deleteOne({ _id: doomedAlbum._id });
+
+  const me = await request("GET", "/profile/me");
+  const saved = await request("GET", "/profile/me/saved");
+  assert.equal(me.status, 200);
+  assert.equal(me.body.savedCount, 3, "deduplicated union of richAlbum, explicitOnly, listenOnly");
+  assert.equal(me.body.savedCount, saved.body.length);
+  assert.equal(me.body.boardCount, 2);
+
+  // Removing richAlbum from one of two boards must keep savedCount unchanged.
+  assert.equal((await request("DELETE", `/boards/${boardA}/albums/${richAlbum.albumId}`)).status, 200);
+  const afterOneRemoval = await request("GET", "/profile/me");
+  assert.equal(afterOneRemoval.body.savedCount, 3);
+
+  // Trimmed list payloads omit stored tracks[] and externalReferences[] while keeping detail intact.
+  const ownerBoards = await request("GET", "/boards");
+  assert.equal(ownerBoards.status, 200);
+  const ownerBoardB = ownerBoards.body.find((board) => board.boardId === boardB);
+  const ownerPreview = ownerBoardB.previewAlbums.find((album) => album.albumId === richAlbum.albumId);
+  assert.equal(ownerPreview.title, "Tracklist Heavy LP");
+  assert.equal(ownerPreview.cover, "https://example.test/rich.jpg");
+  assert.equal(ownerPreview.releaseType, "ep");
+  assert.equal(ownerPreview.label, "Test Label");
+  assert.equal(ownerPreview.catalogSource, "manual");
+  assert.deepEqual(ownerPreview.tracks, []);
+  assert.deepEqual(ownerPreview.externalReferences, []);
+  assert.equal(ownerBoardB.explicitSaveCount, 1);
+  assert.equal(ownerBoardB.itemCount, 2);
+  assert.equal(ownerBoardB.listenCount, 1);
+
+  const visitor = `visitor-${crypto.randomUUID()}`;
+  const publicBoards = await request("GET", `/profile/${owner}/boards`, { userId: visitor });
+  assert.equal(publicBoards.status, 200);
+  const publicBoardB = publicBoards.body.find((board) => board.boardId === boardB);
+  const publicAlbum = publicBoardB.albums.find((album) => album.albumId === richAlbum.albumId);
+  assert.equal(publicAlbum.title, "Tracklist Heavy LP");
+  assert.equal(publicAlbum.releaseType, "ep");
+  assert.equal(publicAlbum.label, "Test Label");
+  assert.equal(publicAlbum.catalogSource, "manual");
+  assert.deepEqual(publicAlbum.tracks, []);
+  assert.deepEqual(publicAlbum.externalReferences, []);
+
+  // Single board detail still carries full album tracks and externalReferences.
+  const detail = await getBoard(boardB);
+  const detailAlbum = detail.body.albums.find((album) => album.albumId === richAlbum.albumId);
+  assert.equal(detailAlbum.tracks.length, 2);
+  assert.equal(detailAlbum.externalReferences.length, 1);
+
+  // Switching to private must return 0/0 to visitors without leaking counts, while owner still sees real counts.
+  await request("PATCH", "/profile/me", { body: { isPrivate: true } });
+  const hiddenView = await request("GET", `/profile/${owner}`, { userId: visitor });
+  assert.equal(hiddenView.status, 200);
+  assert.equal(hiddenView.body.isPrivate, true);
+  assert.equal(hiddenView.body.savedCount, 0);
+  assert.equal(hiddenView.body.boardCount, 0);
+  const ownerView = await request("GET", "/profile/me");
+  assert.equal(ownerView.body.savedCount, 3);
+  assert.equal(ownerView.body.boardCount, 3, "GET /boards lazily created the default board");
+});

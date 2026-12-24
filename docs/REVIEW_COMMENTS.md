@@ -59,7 +59,7 @@ Bodies are plain text, 1 to 500 characters after normalization. Line endings bec
 
 ## Transactions and lifecycle
 
-Every write except an edit runs in a transaction. Standalone MongoDB returns `503 COMMENT_WRITE_UNAVAILABLE` with nothing written; there is no fallback.
+Every write except an edit runs in a transaction. Standalone MongoDB returns `503 COMMENT_WRITE_UNAVAILABLE` with nothing written; there is no fallback. Thread reads require MongoDB 5.2+ (`$topN` reply previews).
 
 - **Create** first claims the author's account lifecycle record and refuses a deleted account with `403 COMMENT_FORBIDDEN`, then claims the review's `interactionRevision` (so a concurrent review deletion conflicts), claims the visible comment being answered and its thread, checks for a duplicate, inserts the comment, and writes its notifications. A deleted review returns `404 REVIEW_NOT_FOUND`; a parent that is gone, not visible, or on another review returns `404 COMMENT_NOT_FOUND`.
 - **Idempotency and duplicates.** A retried `Idempotency-Key` returns the first comment. The same author posting the same normalized text in the same place (same review and parent) within 10 minutes also gets the existing comment, with no new notification.

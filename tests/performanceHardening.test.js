@@ -25,7 +25,7 @@ const { readReportQueue } = require("../lib/reviewComments/moderation");
 const { createDiscoveryService } = require("../lib/listening/discovery");
 const { persistPage } = require("../lib/listening/worker");
 const { buildRankedCatalogSearchPipeline } = require("../routes/utils/catalogSearch");
-const { CATALOG_ALBUM_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("../routes/utils/albumCatalog");
+const { CATALOG_ALBUM_PROJECTION, CATALOG_BOARD_LIST_FIELDS, CATALOG_BOARD_LIST_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("../routes/utils/albumCatalog");
 const { listenCalendar, listListens, listUnreviewedAlbums } = require("../routes/utils/listeningDiary");
 const { getListenActivity } = require("../routes/utils/listenActivity");
 const { getSuggestionActivity } = require("../routes/utils/suggestionActivity");
@@ -39,6 +39,7 @@ const { mutateReviewLike } = require("../routes/utils/reviewInteractions");
 
 const clerkPath = require.resolve("@clerk/express");
 const albumRoutePath = require.resolve("../routes/album");
+const boardRoutePath = require.resolve("../routes/boards");
 const profileRoutePath = require.resolve("../routes/profile");
 
 const ALBUM_ID_A = "11111111-1111-4111-8111-111111111111";
@@ -154,9 +155,22 @@ test("replyPreviews in readThread collapses N+1 reply queries into one aggregati
   assert.deepEqual(pipeline[0], {
     $match: { reviewId: reviewObjectId, parentCommentId: { $in: [commentObjId1, commentObjId2] }, status: "visible" },
   });
-  assert.deepEqual(pipeline[1], { $sort: { createdAt: 1, commentId: 1 } });
-  assert.ok(pipeline.some((stage) => stage.$group && stage.$group.count?.$sum === 1 && stage.$group.previews?.$push === "$$ROOT"));
-  assert.ok(pipeline.some((stage) => stage.$project && Array.isArray(stage.$project.previews?.$slice)));
+  assert.equal(pipeline.some((stage) => stage.$sort), false, "replyPreviews must use bounded $topN without a separate $sort stage");
+  assert.ok(pipeline[1].$project, "replyPreviews must project compact reply fields before grouping");
+  assert.deepEqual(pipeline[2], {
+    $group: {
+      _id: "$parentCommentId",
+      count: { $sum: 1 },
+      previews: {
+        $topN: {
+          n: 3,
+          sortBy: { createdAt: 1, commentId: 1 },
+          output: "$$ROOT",
+        },
+      },
+    },
+  });
+  assert.equal(pipeline.length, 3, "replyPreviews should not retain a trailing $slice projection");
 
   assert.equal(result.comments.length, 2);
   assert.equal(result.comments[0].replyCount, 4);
@@ -348,6 +362,9 @@ test("PUT /profile/me batches favoriteAlbumIds into one AlbumCatalog.find call a
     return makeChain(emptyProfile);
   });
   stubMethod(t, UserProfile, "findOne", () => makeChain(emptyProfile));
+  stubMethod(t, Board, "countDocuments", async () => 0);
+  stubMethod(t, BoardItem, "distinct", async () => []);
+  stubMethod(t, BoardListen, "aggregate", async () => []);
   stubMethod(t, Review, "aggregate", async () => []);
   stubMethod(t, Follow, "countDocuments", async () => 0);
   stubMethod(t, Follow, "exists", async () => null);
@@ -677,4 +694,247 @@ test("frontend pages wrap deferred lazy subtrees in LazyChunkBoundary while keep
   const frontPage = readFront("Pages/FrontPage.jsx");
   assert.match(frontPage, /import \{ ListenQueueEditor \} from "\.\.\/features\/queue\/ListenQueue";/, "ListenQueueEditor stays eager on FrontPage to avoid a signed-in waterfall");
   assert.match(frontPage, /useMemo\(\(\) => uniqueAlbums\(/);
+});
+
+test("profile endpoints compute lightweight deduplicated savedCount/boardCount and zero-out private profiles without querying collections", async (t) => {
+  const albumIdA = new mongoose.Types.ObjectId();
+  const albumIdB = new mongoose.Types.ObjectId();
+  const albumIdC = new mongoose.Types.ObjectId();
+  const calls = { boardCount: 0, itemDistinct: 0, listenAgg: 0, albumCount: 0, albumFind: 0 };
+
+  let currentViewer = "owner_1";
+  const router = loadRouteWithAuth(t, profileRoutePath, () => currentViewer);
+  const publicProfile = {
+    userId: "owner_1",
+    bio: "",
+    spotifyProfileUrl: "",
+    isPrivate: false,
+    favoriteAlbums: [],
+    pinnedReviewId: null,
+    pinnedBoardId: null,
+  };
+  let storedProfile = publicProfile;
+
+  stubMethod(t, UserProfile, "exists", async () => ({ _id: new mongoose.Types.ObjectId() }));
+  stubMethod(t, UserProfile, "findOne", () => makeChain(storedProfile));
+  stubMethod(t, Follow, "countDocuments", async () => 0);
+  stubMethod(t, Follow, "exists", async () => null);
+  stubMethod(t, Review, "aggregate", async () => []);
+  stubMethod(t, Board, "countDocuments", async (filter) => {
+    calls.boardCount += 1;
+    assert.deepEqual(filter, { userId: storedProfile.userId });
+    return 3;
+  });
+  stubMethod(t, BoardItem, "distinct", async (field, filter) => {
+    calls.itemDistinct += 1;
+    assert.equal(field, "albumCatalogId");
+    assert.deepEqual(filter, { userId: storedProfile.userId });
+    return [albumIdA, albumIdB];
+  });
+  stubMethod(t, BoardListen, "aggregate", async (pipeline) => {
+    calls.listenAgg += 1;
+    assert.deepEqual(pipeline[0], { $match: { userId: storedProfile.userId } });
+    assert.deepEqual(pipeline.at(-1), { $group: { _id: "$albumCatalogId" } });
+    // albumIdB overlaps with BoardItem (must deduplicate), albumIdC is listen-only.
+    return [{ _id: new mongoose.Types.ObjectId(albumIdB.toHexString()) }, { _id: albumIdC }];
+  });
+  stubMethod(t, AlbumCatalog, "countDocuments", async (filter) => {
+    calls.albumCount += 1;
+    assert.equal(filter._id.$in.length, 3, "duplicate ObjectId values across BoardItem and BoardListen must be deduplicated");
+    return 3;
+  });
+  stubMethod(t, AlbumCatalog, "find", () => {
+    calls.albumFind += 1;
+    throw new Error("profile counts must not hydrate AlbumCatalog documents");
+  });
+
+  const meRes = await invokeRouterHandler(router, "get", "/me", { userId: "owner_1" });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.body.savedCount, 3);
+  assert.equal(meRes.body.boardCount, 3);
+  assert.equal(calls.albumFind, 0);
+
+  // Hidden private profile viewed by another user must return 0/0 without touching boards/saves.
+  storedProfile = { ...publicProfile, userId: "private_1", isPrivate: true };
+  currentViewer = "stranger_2";
+  const beforePrivate = { ...calls };
+  const privateRes = await invokeRouterHandler(router, "get", "/:userId", { params: { userId: "private_1" } });
+  assert.equal(privateRes.status, 200);
+  assert.equal(privateRes.body.isPrivate, true);
+  assert.equal(privateRes.body.savedCount, 0);
+  assert.equal(privateRes.body.boardCount, 0);
+  assert.deepEqual(calls, beforePrivate, "hidden private profile must never query Board, BoardItem, BoardListen, or AlbumCatalog counts");
+
+  // Library count failure must degrade to null counts instead of 500-ing the whole profile.
+  storedProfile = publicProfile;
+  currentViewer = "owner_1";
+  stubMethod(t, Board, "countDocuments", async () => { throw new Error("transient count failure"); });
+  const degradedRes = await invokeRouterHandler(router, "get", "/me", { userId: "owner_1" });
+  assert.equal(degradedRes.status, 200);
+  assert.equal(degradedRes.body.savedCount, null);
+  assert.equal(degradedRes.body.boardCount, null);
+});
+
+test("GET /boards and GET /profile/:userId/boards project CATALOG_BOARD_LIST_FIELDS without tracks or externalReferences", async (t) => {
+  const boardDoc = {
+    _id: new mongoose.Types.ObjectId(),
+    boardId: "11111111-1111-4111-8111-111111111111",
+    userId: "owner_1",
+    title: "Late Night",
+    description: "",
+    isDefault: true,
+    createdAt: new Date("2026-06-01T00:00:00Z"),
+    updatedAt: new Date("2026-06-01T00:00:00Z"),
+  };
+  const albumDoc = {
+    _id: new mongoose.Types.ObjectId(),
+    albumId: ALBUM_ID_A,
+    title: "Compact LP",
+    artistDisplayName: "Artist",
+    artistCredits: [{ name: "Artist", role: "main" }],
+    releaseDate: "2026-01-01",
+    releaseYear: 2026,
+    cover: "https://example.test/cover.jpg",
+  };
+  const populateSelects = [];
+  const listenPipelines = [];
+
+  stubMethod(t, Board, "findOne", () => makeChain(boardDoc));
+  stubMethod(t, Board, "find", () => makeChain([boardDoc]));
+  stubMethod(t, BoardItem, "find", () => makeChain(
+    [{ boardId: boardDoc._id, userId: "owner_1", albumCatalogId: albumDoc, savedAt: new Date("2026-06-01T00:00:00Z") }],
+    (op, val) => { if (op === "populate") populateSelects.push(val.select); },
+  ));
+  stubMethod(t, BoardListen, "aggregate", async (pipeline) => {
+    listenPipelines.push(pipeline);
+    return [];
+  });
+  const BoardItemNote = require("../models/BoardItemNote");
+  stubMethod(t, BoardItemNote, "find", () => makeChain([]));
+  stubMethod(t, UserProfile, "exists", async () => ({ _id: new mongoose.Types.ObjectId() }));
+  stubMethod(t, UserProfile, "findOne", () => makeChain({ userId: "owner_1", isPrivate: false }));
+
+  const boardsRouter = loadRouteWithAuth(t, boardRoutePath, () => "owner_1");
+  const ownerRes = await invokeRouterHandler(boardsRouter, "get", "/", { userId: "owner_1" });
+  assert.equal(ownerRes.status, 200);
+  assert.equal(ownerRes.body[0].explicitSaveCount, 1);
+  assert.equal(ownerRes.body[0].itemCount, 1);
+  assert.equal(ownerRes.body[0].previewAlbums[0].albumId, ALBUM_ID_A);
+  assert.equal(Object.hasOwn(ownerRes.body[0], "albums"), false, "GET /boards omits full albums array");
+  assert.equal(populateSelects[0], CATALOG_BOARD_LIST_FIELDS);
+  assert.deepEqual(findLookupStages(listenPipelines[0], AlbumCatalog.collection.name)[0].$lookup.pipeline[0].$project, CATALOG_BOARD_LIST_PROJECTION);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.releaseType, 1);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.catalogSource, 1);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.label, 1);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.tracks, undefined);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.externalReferences, undefined);
+  assert.equal(CATALOG_BOARD_LIST_PROJECTION.fieldProvenance, undefined);
+
+  const profileRouter = loadRouteWithAuth(t, profileRoutePath, () => "viewer_2");
+  const publicRes = await invokeRouterHandler(profileRouter, "get", "/:userId/boards", { params: { userId: "owner_1" } });
+  assert.equal(publicRes.status, 200);
+  assert.equal(publicRes.body[0].albums[0].albumId, ALBUM_ID_A, "GET /profile/:userId/boards preserves albums contract");
+  assert.equal(populateSelects[1], CATALOG_BOARD_LIST_FIELDS);
+  assert.deepEqual(findLookupStages(listenPipelines[1], AlbumCatalog.collection.name)[0].$lookup.pipeline[0].$project, CATALOG_BOARD_LIST_PROJECTION);
+});
+
+test("AlbumCatalog declares non-unique { releaseType: 1, releaseYear: 1 } compound index for duplicate signals", () => {
+  const match = AlbumCatalog.schema.indexes().find(
+    ([fields]) => fields.releaseType === 1 && fields.releaseYear === 1 && Object.keys(fields).length === 2,
+  );
+  assert.ok(match, "AlbumCatalog must declare compound index { releaseType: 1, releaseYear: 1 }");
+  assert.equal(Boolean(match[1]?.unique), false, "releaseType + releaseYear index must be non-unique");
+});
+
+test("profile tab loader enforces request cancellation, zero cross-profile bleed, scoped updates, and count reconciliation", async () => {
+  const helpers = await import("../frontend/src/features/profile/profileTabLoader.js");
+  const {
+    applyScopedTabUpdate,
+    buildProfileScopeKey,
+    buildTabRequestKey,
+    createInitialTabState,
+    createTabRequestGate,
+    resolveDisplayedCount,
+    resolveProfileTabState,
+  } = helpers;
+
+  // Request gate aborts prior requests on tab switch, retry, or unmount.
+  const gate = createTabRequestGate();
+  const firstTicket = gate.begin();
+  assert.equal(gate.isCurrent(firstTicket), true);
+  const secondTicket = gate.begin();
+  assert.equal(firstTicket.signal.aborted, true);
+  assert.equal(gate.isCurrent(firstTicket), false);
+  assert.equal(gate.isCurrent(secondTicket), true);
+  gate.cancel();
+  assert.equal(secondTicket.signal.aborted, true);
+  assert.equal(gate.isCurrent(secondTicket), false);
+
+  // Scope key separates public profiles, own profile, and viewer sign-in transitions.
+  const scopeA = buildProfileScopeKey({ isPublicProfile: true, publicUserId: "alice", isSignedIn: true, viewerId: "u1" });
+  const scopeB = buildProfileScopeKey({ isPublicProfile: true, publicUserId: "bob", isSignedIn: true, viewerId: "u1" });
+  const scopeSignedOut = buildProfileScopeKey({ isPublicProfile: true, publicUserId: "alice", isSignedIn: false, viewerId: "" });
+  assert.notEqual(scopeA, scopeB);
+  assert.notEqual(scopeA, scopeSignedOut);
+
+  // Switching profiles immediately masks prior-user cached data before effects run.
+  const loadedAlice = {
+    scopeKey: scopeA,
+    path: "/profile/alice/saved",
+    revision: 0,
+    status: "ready",
+    data: [{ albumId: ALBUM_ID_A }],
+    error: "",
+  };
+  assert.equal(resolveProfileTabState(loadedAlice, { scopeKey: scopeA, path: "/profile/alice/saved", enabled: true }).data.length, 1);
+  const maskedForBob = resolveProfileTabState(loadedAlice, { scopeKey: scopeB, path: "/profile/bob/saved", enabled: false });
+  assert.equal(maskedForBob.status, "idle");
+  assert.deepEqual(maskedForBob.data, []);
+  assert.equal(maskedForBob.isLoading, false);
+  assert.equal(maskedForBob.error, "");
+
+  // When a tab becomes enabled while idle, isLoading starts true on the first frame (no empty-state flash).
+  const firstFrameLoading = resolveProfileTabState(createInitialTabState(), { scopeKey: scopeB, path: "/profile/bob/saved", enabled: true });
+  assert.equal(firstFrameLoading.isLoading, true);
+
+  // Scoped mutation updater ignores cross-profile writes and unloaded tabs.
+  const ignoredCrossProfile = applyScopedTabUpdate(loadedAlice, {
+    scopeKey: scopeB,
+    path: "/profile/alice/saved",
+    updater: () => [],
+  });
+  assert.equal(ignoredCrossProfile, loadedAlice);
+  const idleState = createInitialTabState();
+  assert.equal(applyScopedTabUpdate(idleState, { scopeKey: scopeA, path: "/profile/alice/saved", updater: () => [{ albumId: ALBUM_ID_B }] }), idleState);
+  const updatedAlice = applyScopedTabUpdate(loadedAlice, {
+    scopeKey: scopeA,
+    path: "/profile/alice/saved",
+    updater: (items) => [...items, { albumId: ALBUM_ID_B }],
+  });
+  assert.equal(updatedAlice.data.length, 2);
+
+  // Retry bumps revision and produces a distinct request key.
+  assert.notEqual(
+    buildTabRequestKey({ scopeKey: scopeA, path: "/boards", revision: 0 }),
+    buildTabRequestKey({ scopeKey: scopeA, path: "/boards", revision: 1 }),
+  );
+
+  // Counts use lightweight profile counts until the tab loads, preserve null when degraded, and reconcile when ready.
+  assert.equal(resolveDisplayedCount({ tabStatus: "idle", itemsLength: 0, profileCount: 7 }), 7);
+  assert.equal(resolveDisplayedCount({ tabStatus: "loading", itemsLength: 0, profileCount: 7 }), 7);
+  assert.equal(resolveDisplayedCount({ tabStatus: "error", itemsLength: 0, profileCount: 7 }), 7);
+  assert.equal(resolveDisplayedCount({ tabStatus: "idle", itemsLength: 0, profileCount: null }), null);
+  assert.equal(resolveDisplayedCount({ tabStatus: "ready", itemsLength: 8, profileCount: null }), 8);
+
+  // Account.jsx defers tab-only fetches (/saved, /boards, /profile/me/network) out of mount Promise.allSettled
+  // and keeps isPrivateProfile independent of transient action errors.
+  const accountSource = fs.readFileSync(path.join(__dirname, "../frontend/src/Pages/Account.jsx"), "utf8");
+  assert.match(accountSource, /sort=recent&limit=\$\{REVIEW_PREVIEW_LIMIT\}/, "Account mount recent preview must pass limit");
+  assert.match(accountSource, /const isProfileLoaded = loadedScopeKey === profileScopeKey && !isLoading;/);
+  assert.match(accountSource, /const isPrivateProfile = isPublicProfile && isProfileLoaded && profile\.isPrivate && !profile\.isCurrentUser;/);
+  assert.match(accountSource, /enabled:\s*canLoadProfileSections && activeTab === "saved"/);
+  assert.match(accountSource, /enabled:\s*canLoadProfileSections && activeTab === "boards"/);
+  assert.match(accountSource, /enabled:\s*canLoadProfileSections && !isPublicProfile && activeTab === "network"/);
+  assert.match(accountSource, /savedCount:\s*typeof profileData\.savedCount === "number"/);
+  assert.match(accountSource, /boardCount:\s*typeof profileData\.boardCount === "number"/);
 });

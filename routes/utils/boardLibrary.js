@@ -1,8 +1,18 @@
+const AlbumCatalog = require("../../models/AlbumCatalog");
 const Board = require("../../models/Board");
 const BoardItem = require("../../models/BoardItem");
 const BoardItemNote = require("../../models/BoardItemNote");
 const BoardListen = require("../../models/BoardListen");
-const { CATALOG_ALBUM_FIELDS, CATALOG_ALBUM_PROJECTION, leanQuery, normalizeCatalogAlbum } = require("./albumCatalog");
+const {
+  CATALOG_ALBUM_FIELDS,
+  CATALOG_ALBUM_PROJECTION,
+  CATALOG_BOARD_LIST_FIELDS,
+  CATALOG_BOARD_LIST_PROJECTION,
+  CATALOG_SUMMARY_FIELDS,
+  CATALOG_SUMMARY_PROJECTION,
+  leanQuery,
+  normalizeCatalogAlbum,
+} = require("./albumCatalog");
 const { fail } = require("./diaryValidation");
 const { BOARD_ORDER_LIMIT, orderMode, displayStyle, orderEntries, orderedCount } = require("./boardOrder");
 
@@ -60,7 +70,11 @@ function liveMembershipStages(match) {
 async function linkedAlbums(match, session, { albumFields = CATALOG_ALBUM_FIELDS, batchSize } = {}) {
   const albumProjection = albumFields === CATALOG_ALBUM_FIELDS
     ? CATALOG_ALBUM_PROJECTION
-    : Object.fromEntries(albumFields.split(" ").map((field) => [field, 1]));
+    : albumFields === CATALOG_BOARD_LIST_FIELDS
+      ? CATALOG_BOARD_LIST_PROJECTION
+      : albumFields === CATALOG_SUMMARY_FIELDS
+        ? CATALOG_SUMMARY_PROJECTION
+        : Object.fromEntries(albumFields.split(" ").map((field) => [field, 1]));
   const query = BoardListen.aggregate([
     ...liveMembershipStages(match),
     { $group: {
@@ -154,8 +168,8 @@ async function collectionEntries(match, session = null, options = {}) {
 
 // A board's albums as the order rules arrange them: date order, or the
 // board's manual order. See boardOrder.js.
-async function boardEntries(board, session = null) {
-  return orderEntries(await collectionEntries({ boardId: board._id }, session), board);
+async function boardEntries(board, session = null, options = {}) {
+  return orderEntries(await collectionEntries({ boardId: board._id }, session, options), board);
 }
 
 // revision is for the owner: a reorder must send it back.
@@ -190,7 +204,7 @@ async function includeNotes(entries, session = null) {
 }
 
 async function formatBoard(board, options = {}) {
-  const entries = await boardEntries(board, options.session);
+  const entries = await boardEntries(board, options.session, { albumFields: options.albumFields });
   if (options.albums) await includeNotes(entries, options.session);
   return boardPayload(board, entries.map((entry) => entry.album), options);
 }
@@ -251,4 +265,29 @@ async function savedUserCount(albumCatalogId) {
   return new Set([...explicit, ...linked.map((row) => row._id)]).size;
 }
 
-module.exports = { publicBoardId, persistedBoardId, getDefaultBoard, ownedBoard, boardEntries, formatBoard, formatBoards, savedAlbums, albumBoards, savedUserCount, liveMembershipStages };
+// Lightweight profile counts without hydrating album documents or tracks[].
+// savedCount matches savedAlbums(): deduplicated live catalog albums across
+// explicit board saves and validated board listen memberships.
+async function userLibraryStats(userId) {
+  const [boardCount, explicitIds, linkedRows] = await Promise.all([
+    Board.countDocuments({ userId }),
+    BoardItem.distinct("albumCatalogId", { userId }),
+    BoardListen.aggregate([
+      ...liveMembershipStages({ userId }),
+      { $group: { _id: "$albumCatalogId" } },
+    ]),
+  ]);
+  const distinctAlbumIds = new Map();
+  for (const id of explicitIds || []) {
+    if (id) distinctAlbumIds.set(String(id), id);
+  }
+  for (const row of linkedRows || []) {
+    if (row?._id) distinctAlbumIds.set(String(row._id), row._id);
+  }
+  const savedCount = distinctAlbumIds.size
+    ? await AlbumCatalog.countDocuments({ _id: { $in: [...distinctAlbumIds.values()] } })
+    : 0;
+  return { savedCount, boardCount: Number(boardCount) || 0 };
+}
+
+module.exports = { publicBoardId, persistedBoardId, getDefaultBoard, ownedBoard, boardEntries, formatBoard, formatBoards, savedAlbums, albumBoards, savedUserCount, userLibraryStats, liveMembershipStages };

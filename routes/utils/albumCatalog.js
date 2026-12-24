@@ -102,6 +102,10 @@ function normalizeAlbumInput(input = {}, options = {}) {
 // serialize the public shape. Skips fieldProvenance and other internal fields.
 const CATALOG_ALBUM_FIELDS = "albumId title artistDisplayName artistCredits releaseType releaseDate releaseDatePrecision releaseYear cover tracks label externalReferences catalogSource";
 const CATALOG_ALBUM_PROJECTION = Object.freeze(Object.fromEntries(CATALOG_ALBUM_FIELDS.split(" ").map((field) => [field, 1])));
+// Scalar-complete catalog shape for board lists and previews: omits tracks[] and
+// externalReferences[] without letting normalizeCatalogAlbum fabricate defaults.
+const CATALOG_BOARD_LIST_FIELDS = "albumId title artistDisplayName artistCredits releaseType releaseDate releaseDatePrecision releaseYear cover label catalogSource";
+const CATALOG_BOARD_LIST_PROJECTION = Object.freeze(Object.fromEntries(CATALOG_BOARD_LIST_FIELDS.split(" ").map((field) => [field, 1])));
 const CATALOG_SUMMARY_FIELDS = "albumId title artistDisplayName artistCredits releaseDate releaseYear cover";
 const CATALOG_SUMMARY_PROJECTION = Object.freeze(Object.fromEntries(CATALOG_SUMMARY_FIELDS.split(" ").map((field) => [field, 1])));
 
@@ -196,6 +200,8 @@ module.exports = {
   UUID_V4,
   CATALOG_ALBUM_FIELDS,
   CATALOG_ALBUM_PROJECTION,
+  CATALOG_BOARD_LIST_FIELDS,
+  CATALOG_BOARD_LIST_PROJECTION,
   CATALOG_SUMMARY_FIELDS,
   CATALOG_SUMMARY_PROJECTION,
   leanQuery,
